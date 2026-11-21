@@ -25,6 +25,9 @@ MIGRATED_FILES = [
     "core/base_admin_tab.py", "core/admin_manager.py", "core/comfy_admin_tab.py",
     "components/header.py", "components/dashboard_sidebar.py", "webapp/shell.py",
     "webapp/pages_minimax.py", "webapp/pages_upscaler.py", "webapp/pages_strata.py",
+    "views/comfy_image/view.py", "views/comfy_image/admin_tab.py",
+    "views/comfy_mss/view.py", "views/comfy_mss/admin_tab.py",
+    "webapp/pages_comfy_image.py", "webapp/pages_comfy_mss.py",
 ]
 
 # 刻意保留的技術值／內部標記（不是文案；見 ui_text/admin.py 檔案說明）

@@ -166,16 +166,23 @@ def test_favicon_served_and_linked_everywhere(client):
 
 
 def test_per_page_titles_are_distinct(client):
-    """任務 2：三個模組頁各自有清楚的瀏覽器分頁標題，頁內 header 主標也模組化。"""
+    """任務 2：每個模組頁各自有清楚的瀏覽器分頁標題，頁內 header 主標也模組化。
+    （2026-11-21 起五頁：minimax / comfy_image / comfy_mss / upscaler / strata）"""
     titles = {name: page.blocks.title for name, page in PAGES.items()}
     assert "MiniMax-H3" in titles["minimax"]
     assert "畫質放大" in titles["upscaler"]
     assert "Strata" in titles["strata"]
-    assert len(set(titles.values())) == 3
+    assert "圖片生成" in titles["comfy_image"]
+    assert "音訊分離" in titles["comfy_mss"]
+    assert len(set(titles.values())) == len(titles)
     up_cfg = json.dumps(client.get("/upscaler/config").json(), ensure_ascii=False)
     st_cfg = json.dumps(client.get("/strata/config").json(), ensure_ascii=False)
     assert "影片畫質放大系統" in up_cfg and "MiniMax-H3 影片生成系統" not in up_cfg
     assert "Strata 智慧助理系統" in st_cfg and "MiniMax-H3 影片生成系統" not in st_cfg
+    ci_cfg = json.dumps(client.get("/comfy_image/config").json(), ensure_ascii=False)
+    cm_cfg = json.dumps(client.get("/comfy_mss/config").json(), ensure_ascii=False)
+    assert "Anima 圖片生成系統" in ci_cfg and "MiniMax-H3 影片生成系統" not in ci_cfg
+    assert "音訊分離系統" in cm_cfg and "MiniMax-H3 影片生成系統" not in cm_cfg
 
 
 def test_maintenance_gate_hides_pages_from_non_admins(client):

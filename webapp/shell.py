@@ -43,6 +43,8 @@ APP_THEME = gr.themes.Default(primary_hue="blue").set(
 # tab order — the router JS maps segment index -> the nth tab button to click.
 TAB_SEGMENTS = {
     "minimax": ["i2v", "t2v", "r2v", "history", "admin"],
+    "comfy_image": ["generate", "history", "admin"],
+    "comfy_mss": ["separate", "history", "admin"],
     "upscaler": ["upscale", "history", "admin"],
     "strata": ["chat", "admin"],
 }

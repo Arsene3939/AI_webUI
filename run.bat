@@ -17,7 +17,7 @@ set "WEBUI_DEV_RELOAD=1"
 echo ==========================================================
 echo Starting MiniMax-H3 AI WebUI in Auto-Reload Mode...
 echo (Changes to .py files will automatically reload the server)
-echo Pages: http://127.0.0.1:7860/minimax  /upscaler  /strata
+echo Pages: http://127.0.0.1:7860/minimax  /comfy_image  /comfy_mss  /upscaler  /strata
 echo ==========================================================
 echo.
 

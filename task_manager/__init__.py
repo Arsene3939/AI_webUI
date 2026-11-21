@@ -24,6 +24,7 @@ from config import COMFY_SERVER_URL, OUTPUT_DIR
 from core.comfy_client import (
     queue_prompt,
     download_output_file,
+    save_local_output,
     check_server,
 )
 
@@ -39,5 +40,5 @@ from .manager import TaskManager, task_manager  # noqa: E402
 __all__ = [
     "Task", "TaskManager", "task_manager",
     "HISTORY_FILE", "INPUTS_ARCHIVE_DIR", "OUTPUT_DIR", "COMFY_SERVER_URL",
-    "queue_prompt", "download_output_file", "check_server", "requests",
+    "queue_prompt", "download_output_file", "save_local_output", "check_server", "requests",
 ]

@@ -66,6 +66,8 @@ lan_ip = get_lan_ip()
 PAGE_MINIMAX = PAGES["minimax"]
 PAGE_UPSCALER = PAGES["upscaler"]
 PAGE_STRATA = PAGES["strata"]
+PAGE_COMFY_IMAGE = PAGES["comfy_image"]   # Spec 2026-11-21：comfy 生圖／comfy-mss 兩頁
+PAGE_COMFY_MSS = PAGES["comfy_mss"]
 
 demo = PAGE_MINIMAX.blocks  # legacy name: the primary (minimax) Blocks
 device_id_state = PAGE_MINIMAX.device_id_state
@@ -163,7 +165,7 @@ def launch_webui(
     print("=" * 60)
     print(f"AI WebUI Multi-Module Platform Starting (Port: {port})...")
     print(f"Local Access: http://127.0.0.1:{port}  (→ 上次使用的頁面)")
-    print(f"Pages: /minimax /upscaler /strata   Mobile LAN: http://{lan_ip}:{port}")
+    print(f"Pages: /minimax /comfy_image /comfy_mss /upscaler /strata   Mobile LAN: http://{lan_ip}:{port}")
     print(f"ComfyUI Backend: {COMFY_SERVER_URL}")
     print("=" * 60)
     logger.info("Starting routed WebUI (uvicorn) on http://%s:%s", WEBUI_HOST, port)
@@ -212,7 +214,7 @@ def _run_dev_reload():
     print("=" * 60)
     print(f"AI WebUI Multi-Module Platform (Auto-Reload, Port: {WEBUI_PORT})...")
     print(f"Local Access: http://127.0.0.1:{WEBUI_PORT}   LAN: http://{lan_ip}:{WEBUI_PORT}")
-    print("Pages: /minimax  /upscaler  /strata")
+    print("Pages: /minimax  /comfy_image  /comfy_mss  /upscaler  /strata")
     print("=" * 60)
     # timeout_graceful_shutdown：auto-reload 換新 process 時，舊 process 最多等
     # WEBUI_SHUTDOWN_TIMEOUT 秒就強制收掉瀏覽器殘留長連線（SSE/WS）。缺這個上限時

@@ -42,7 +42,7 @@ from ui_text import (
 )
 from utils.logger import get_logger
 
-from .models import Task
+from .models import Task, extract_completed_output
 
 logger = get_logger("TaskManager")
 
@@ -98,7 +98,9 @@ def ws_listener(
                                     node_info = prompt_graph.get(node_key, {}) if prompt_graph else {}
                                     class_type = str(node_info.get("class_type", "")).lower()
                                     node_str = f"{node_key} {class_type}".lower()
-                                    if any(k in node_str for k in ["vae_decode", "vaedecode", "create_video", "createvideo", "save_video", "savevideo"]):
+                                    if any(k in node_str for k in ["vae_decode", "vaedecode", "create_video", "createvideo",
+                                                                   "save_video", "savevideo", "save_image", "saveimage",
+                                                                   "save_audio", "saveaudio", "audio_ensemble", "audioensemble"]):
                                         task.stage = "postprocessing"
                                     elif any(k in node_str for k in ["sampler", "sampling", "ksampler"]):
                                         task.stage = "sampling"
@@ -221,29 +223,29 @@ def monitor_worker(
             if h_resp.status_code == 200:
                 history = h_resp.json().get(task.prompt_id, {})
                 outputs = history.get("outputs", {})
-                if outputs:
-                    for nid, nout in outputs.items():
-                        items = nout.get("videos") or nout.get("gifs") or nout.get("images") or []
-                        for it in items:
-                            fn = it.get("filename")
-                            if fn and (fn.endswith(".mp4") or fn.endswith(".webm") or fn.endswith(".mkv")):
-                                subfolder = it.get("subfolder", "")
-                                folder_type = it.get("type", "output")
-                                task.stage = "postprocessing"
-                                task.message = TASK_MSG_SAVING.format(time_str)
-                                task.progress = 0.95
-                                logger.info("[Task %s] Output detected in ComfyUI: %s. Downloading...", task.task_id, fn)
-                                local_path = _pkg.download_output_file(fn, subfolder, folder_type, server_url)
-                                task.video_path = local_path
-                                task.status = "completed"
-                                task.stage = "completed"
-                                task.progress = 1.0
-                                task.completed_at = time.time()
-                                task.message = TASK_MSG_COMPLETED.format(time_str)
-                                stop_ws.set()
-                                save()
-                                logger.info("[Task %s] Completed! Saved to: %s (Total time: %s)", task.task_id, local_path, time_str)
-                                return
+                # 影片 / 圖片 / 音訊 / saved_paths 一律經同一個抽取器處理
+                # （Spec 2026-11-21：comfy_image 輸出 .png、comfy_mss 輸出 .wav/.flac/.mp3）
+                found = extract_completed_output(outputs) if outputs else None
+                if found:
+                    task.stage = "postprocessing"
+                    task.message = TASK_MSG_SAVING.format(time_str)
+                    task.progress = 0.95
+                    if found["mode"] == "local":
+                        logger.info("[Task %s] Output detected on backend disk: %s. Copying...", task.task_id, found["path"])
+                        local_path = _pkg.save_local_output(found["path"])
+                    else:
+                        logger.info("[Task %s] Output detected in ComfyUI: %s. Downloading...", task.task_id, found["filename"])
+                        local_path = _pkg.download_output_file(found["filename"], found["subfolder"], found["folder_type"], server_url)
+                    task.video_path = local_path
+                    task.status = "completed"
+                    task.stage = "completed"
+                    task.progress = 1.0
+                    task.completed_at = time.time()
+                    task.message = TASK_MSG_COMPLETED.format(time_str)
+                    stop_ws.set()
+                    save()
+                    logger.info("[Task %s] Completed! Saved to: %s (Total time: %s)", task.task_id, local_path, time_str)
+                    return
 
                 status_info = history.get("status", {})
                 if status_info.get("status_str") == "error":

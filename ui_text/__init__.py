@@ -17,5 +17,7 @@ from .backend import *
 from .minimax import *
 from .upscaler import *
 from .strata import *
+from .comfy_image import *
+from .comfy_mss import *
 from .admin import *
 from .chrome import *

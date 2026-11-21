@@ -192,8 +192,10 @@ class TestAdminTabHierarchy:
 
 class TestDashboardSidebar:
     def test_sidebar_dashboard_structure(self):
-        """Ensures Dashboard uses gr.Sidebar with 3 page links (/minimax /upscaler /strata).
-        (Routing refactor 2026-10-31: the in-page radio switcher became real page links.)"""
+        """Ensures Dashboard uses gr.Sidebar with links to every routed page
+        (/minimax /comfy_image /comfy_mss /upscaler /strata).
+        (Routing refactor 2026-10-31: the in-page radio switcher became real page links;
+         2026-11-21 added the two comfy pages.)"""
         from components.dashboard_sidebar import DashboardNavComponent, MODULE_MINIMAX
 
         with gr.Blocks():
@@ -204,9 +206,10 @@ class TestDashboardSidebar:
             assert comp.links_html is not None
 
             html = comp.links_html.value
-            # exactly 3 anchor links to the routed pages
-            assert html.count('<a class="dashboard-link') == 3
-            for href in ('href="/minimax"', 'href="/upscaler"', 'href="/strata"'):
+            # one anchor link per routed page (5 as of 2026-11-21)
+            assert html.count('<a class="dashboard-link') == 5
+            for href in ('href="/minimax"', 'href="/comfy_image"', 'href="/comfy_mss"',
+                         'href="/upscaler"', 'href="/strata"'):
                 assert href in html
             # the page rendering the sidebar highlights its own link
             assert 'dashboard-link active" href="/minimax"' in html

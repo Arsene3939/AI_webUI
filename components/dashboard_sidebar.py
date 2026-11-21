@@ -9,6 +9,8 @@ from typing import Optional
 import gradio as gr
 
 from ui_text import (
+    CHROME_NAV_COMFY_IMAGE,
+    CHROME_NAV_COMFY_MSS,
     CHROME_NAV_MINIMAX,
     CHROME_NAV_STRATA,
     CHROME_NAV_UPSCALER,
@@ -18,11 +20,15 @@ from ui_text import (
 
 # 模組鍵是內部識別字串（路由/測試按名取用），從不顯示於畫面，故不進 ui_text。
 MODULE_MINIMAX = "comfyUI: minimax video generator"
+MODULE_COMFY_IMAGE = "comfyUI: anima image generator"
+MODULE_COMFY_MSS = "comfyUI: pymss audio separation"
 MODULE_UPSCALER = "comfyUI: video resolution upscaler"
 MODULE_STRATA = "strata: Qwen3.8-flash-next LLM"
 
 MODULE_CHOICES = [
     MODULE_MINIMAX,
+    MODULE_COMFY_IMAGE,
+    MODULE_COMFY_MSS,
     MODULE_UPSCALER,
     MODULE_STRATA,
 ]
@@ -30,6 +36,8 @@ MODULE_CHOICES = [
 # module key -> (sidebar label, url path). Order defines sidebar order.
 MODULE_NAV_ITEMS = [
     (MODULE_MINIMAX, "/minimax", CHROME_NAV_MINIMAX),
+    (MODULE_COMFY_IMAGE, "/comfy_image", CHROME_NAV_COMFY_IMAGE),
+    (MODULE_COMFY_MSS, "/comfy_mss", CHROME_NAV_COMFY_MSS),
     (MODULE_UPSCALER, "/upscaler", CHROME_NAV_UPSCALER),
     (MODULE_STRATA, "/strata", CHROME_NAV_STRATA),
 ]

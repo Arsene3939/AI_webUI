@@ -13,6 +13,8 @@ class Task:
     MODULE_UPSCALER = "upscaler"
     MODULE_STRATA = "strata"
     MODULE_MINIMAX = "minimax"
+    MODULE_COMFY_IMAGE = "comfy_image"   # comfy 生圖（Anima，Spec 2026-11-21）
+    MODULE_COMFY_MSS = "comfy_mss"       # comfy-mss 音訊分離（Spec 2026-11-21）
 
     @staticmethod
     def derive_module(task_type: Optional[str]) -> str:
@@ -22,6 +24,10 @@ class Task:
             return Task.MODULE_UPSCALER
         if t == "STRATA":
             return Task.MODULE_STRATA
+        if t == "ANIMA":
+            return Task.MODULE_COMFY_IMAGE
+        if t == "MSS":
+            return Task.MODULE_COMFY_MSS
         return Task.MODULE_MINIMAX
 
     def __init__(
@@ -96,6 +102,47 @@ class Task:
         t.total_steps = data.get("total_steps", 0)
         t.stage = data.get("stage", "")
         return t
+
+
+# 完成輸出的副檔名白名單：影片（minimax/upscaler）、圖片（comfy_image）、
+# 音訊（comfy_mss）。Task.video_path 欄位沿用原名，實存其中任一種媒體檔。
+OUTPUT_VIDEO_EXTS = (".mp4", ".webm", ".mkv")
+OUTPUT_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
+OUTPUT_AUDIO_EXTS = (".wav", ".flac", ".mp3")
+OUTPUT_MEDIA_EXTS = OUTPUT_VIDEO_EXTS + OUTPUT_IMAGE_EXTS + OUTPUT_AUDIO_EXTS
+
+
+def extract_completed_output(outputs: dict) -> Optional[dict]:
+    """
+    從 ComfyUI /history 的 outputs 段落抽出一筆「已完成輸出」的取回線索：
+      {"mode": "view",  "filename","subfolder","folder_type"}  ← videos/gifs/images/audios 條目（經 /view 下載）
+      {"mode": "local", "path"}                                ← pymss_save_audio 的 saved_paths（本機絕對路徑，直接複製）
+    沒有可用輸出回 None。圖片/音訊與影片同等對待（Spec 2026-11-21 兩頁新增）。
+    """
+    if not outputs:
+        return None
+    for _nid, nout in outputs.items():
+        if not isinstance(nout, dict):
+            continue
+        # comfy-mss Save Audio：ui.saved_paths ＝ 本機（同機後端）絕對路徑清單
+        saved = nout.get("saved_paths")
+        if isinstance(saved, (list, tuple)):
+            for p in saved:
+                if isinstance(p, str) and p.lower().endswith(OUTPUT_MEDIA_EXTS):
+                    return {"mode": "local", "path": p}
+        items = nout.get("videos") or nout.get("gifs") or nout.get("images") or nout.get("audios") or []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            fn = it.get("filename")
+            if fn and fn.lower().endswith(OUTPUT_MEDIA_EXTS):
+                return {
+                    "mode": "view",
+                    "filename": fn,
+                    "subfolder": it.get("subfolder", ""),
+                    "folder_type": it.get("type", "output"),
+                }
+    return None
 
 
 def _is_same_device(dev_a: Optional[str], dev_b: Optional[str]) -> bool:

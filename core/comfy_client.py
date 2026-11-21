@@ -4,6 +4,7 @@ and output retrieval.
 """
 import os
 import json
+import shutil
 import uuid
 import time
 import subprocess
@@ -384,6 +385,22 @@ def download_output_file(
 
     file_size = os.path.getsize(local_path)
     logger.info("Downloaded output file saved to %s (%d bytes)", local_path, file_size)
+    return local_path
+
+
+def save_local_output(src_path: str) -> str:
+    """把「同機 ComfyUI」已直接寫在硬碟上的輸出檔（絕對路徑，如 comfy-mss
+    Save Audio 的 saved_paths）複製進 WebUI 的 OUTPUT_DIR；命名與落檔規則同
+    download_output_file（時間前綴防衝撞）。"""
+    if not src_path or not os.path.exists(src_path):
+        raise FileNotFoundError(BACKEND_MSG_FILE_MISSING.format(src_path))
+    filename = os.path.basename(src_path)
+    file_size = os.path.getsize(src_path)
+    local_filename = f"{int(time.time())}_{filename}"
+    local_path = os.path.join(OUTPUT_DIR, local_filename)
+    logger.info("Copying local backend output file '%s' (%d bytes) to %s...", filename, file_size, local_path)
+    shutil.copyfile(src_path, local_path)
+    logger.info("Local output copy saved to %s (%d bytes)", local_path, os.path.getsize(local_path))
     return local_path
 
 

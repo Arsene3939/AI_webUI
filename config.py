@@ -82,6 +82,8 @@ COMFY_MODEL_SEARCH_DIRS: Dict[str, Tuple[str, ...]] = {
     "unet": ("diffusion_models", "unet"),
     "clip": ("text_encoders", "clip"),
     "vae": ("vae",),
+    # comfy 生圖頁的 turbo LoRA（Spec 2026-11-21）
+    "lora": ("loras",),
 }
 _MODEL_FILE_EXTS = (".safetensors", ".ckpt", ".pt", ".pth", ".pkl", ".bin")
 
@@ -751,3 +753,151 @@ def set_strata_settings(base_url: str, api_key: str) -> Tuple[bool, str]:
 
 # 導演模型下拉的 Strata 選項（方案 B：選項一律出現在清單，實際能不能用在使用時檢查）
 DIRECTOR_STRATA_LABEL = os.environ.get("DIRECTOR_STRATA_LABEL", "Strata 智慧助理")
+
+# ============================================================================
+# 🎨 comfy 生圖（Anima Base v1.0）— Spec 2026-11-21 新增 /comfy_image 頁
+# 模型檔來自 list_comfy_models 掃描（unet/clip/vae/lora 四型別）；
+# 非管理員一律用下方預設值（同 resolve_model_names 的把關模式）。
+# ============================================================================
+DEFAULT_ANIMA_UNET = "anima-base-v1.0.safetensors"
+DEFAULT_ANIMA_CLIP = "qwen_3_06b_base.safetensors"
+DEFAULT_ANIMA_VAE = "qwen_image_vae.safetensors"
+# turbo LoRA 本輪未下載（Civitai 檔）：不存在時清單掃描自然不會出現它
+DEFAULT_ANIMA_LORA = "anima-turbo-lora-v0.2.safetensors"
+
+
+def resolve_anima_models(unet: Optional[str], clip: Optional[str], vae: Optional[str],
+                         lora: Optional[str], is_admin: bool) -> Dict[str, str]:
+    """生圖前模型把關：同 resolve_model_names——非管理員、空值、不在掃描清單內
+    一律退回 DEFAULT_ANIMA_*。LoRA 例外：預設檔尚未下載時退回清單第一筆（管理員
+    放好檔就能選到），清單全空則回空字串（view 端擋下 turbo 提交）。"""
+    def pick(name: Optional[str], kind: str, default: str) -> str:
+        if not is_admin or not name or not isinstance(name, str):
+            return default
+        return name if name in list_comfy_models(kind) else default
+
+    result = {
+        "unet": pick(unet, "unet", DEFAULT_ANIMA_UNET),
+        "clip": pick(clip, "clip", DEFAULT_ANIMA_CLIP),
+        "vae": pick(vae, "vae", DEFAULT_ANIMA_VAE),
+    }
+    loras = list_comfy_models("lora")
+    admin_lora = lora if (is_admin and isinstance(lora, str) and lora in loras) else ""
+    if admin_lora:
+        result["lora"] = admin_lora
+    elif DEFAULT_ANIMA_LORA in loras:
+        result["lora"] = DEFAULT_ANIMA_LORA
+    else:
+        result["lora"] = loras[0] if loras else ""
+    return result
+
+
+# ============================================================================
+# 🎵 comfy-mss 音訊分離（pymss custom nodes）— Spec 2026-11-21 新增 /comfy_mss 頁
+# 模型根目錄＝ComfyUI extra_model_paths.yaml 的 `pymss` 鍵（comfy-mss 讀同一個鍵）：
+#   comfy-mss: base_path: F:/Comfy_models/  pymss: pymss/
+# 目錄模型：根目錄下任意位置的 ckpt+yaml 配對（pymss 下載器依 catalog relpath 放置）；
+# 自訂模型：custom/<模型名>/ 裡的 ckpt+yaml 配對（comfy-mss Custom MSS Separate 協定）。
+# ============================================================================
+COMFY_MSS_MODEL_DIR = os.environ.get("COMFY_MSS_MODEL_DIR", os.path.join(COMFY_MODELS_DIR, "pymss"))
+COMFY_MSS_CUSTOM_DIR_NAME = "custom"
+# 本專案預設要就緒的三個分離模型（管理頁「尚未下載」提示用；名字＝掃描結果的 name）
+PYMSS_EXPECTED_MODELS = ("becruily_deux", "bs_roformer_voc_hyperacev2", "bs_polarformer")
+_MSS_WEIGHT_EXT = (".ckpt", ".pth", ".pt", ".safetensors", ".safetensor", ".bin")
+
+
+def _load_mss_yaml(path: str) -> Dict[str, Any]:
+    """MSST/pymss YAML 常帶 !!python/tuple 等 python 標籤，SafeLoader 會炸；
+    用寬容 loader（多構造子退回 list），檔案是本地受信任的模型設定。"""
+    try:
+        import yaml
+
+        class _LenientLoader(yaml.SafeLoader):
+            pass
+
+        def _any_python_tag(loader, suffix, node):
+            if isinstance(node, yaml.SequenceNode):
+                return loader.construct_sequence(node)
+            if isinstance(node, yaml.MappingNode):
+                return loader.construct_mapping(node)
+            return loader.construct_scalar(node)
+
+        _LenientLoader.add_multi_constructor("tag:yaml.org,2002:python/", _any_python_tag)
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.load(f, Loader=_LenientLoader)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _mss_model_info(ckpt: str, yaml_path: str, display_name: str, kind: str) -> Dict[str, Any]:
+    """讀 YAML 抽出 stem 清單與架構建議，組出一筆可用模型紀錄。"""
+    cfg = _load_mss_yaml(yaml_path)
+    training = cfg.get("training") if isinstance(cfg.get("training"), dict) else {}
+    stems = [str(s) for s in (training.get("instruments") or []) if str(s).strip()]
+    model_cfg = cfg.get("model") if isinstance(cfg.get("model"), dict) else {}
+    audio_cfg = cfg.get("audio") if isinstance(cfg.get("audio"), dict) else {}
+    # 架構建議（給 comfy-mss Custom Separate 的 model_type；catalog 模型不需要）：
+    # use_pope 先判＝PolarFormer（pymss README：走 bs_roformer 架構）；
+    # model.num_bands 是 mel_band 族；其餘交給 pymss auto 偵測。
+    if model_cfg.get("use_pope"):
+        model_type = "bs_roformer"
+    elif model_cfg.get("num_bands") is not None or audio_cfg.get("num_bands") is not None:
+        model_type = "mel_band_roformer"
+    else:
+        model_type = "auto"
+    return {
+        "name": display_name,
+        "kind": kind,               # catalog | custom（comfy-mss 兩種分離節點）
+        "stems": stems,
+        "model_type": model_type,
+        "ckpt_path": ckpt,
+        "yaml_path": yaml_path,
+    }
+
+
+def list_pymss_models(models_dir: Optional[str] = None) -> List[Dict[str, Any]]:
+    """掃描 pymss 模型根目錄，回傳「兩檔齊備」可用模型清單
+    （目錄模型 ckpt+同名 yaml；自訂模型 custom/<資料夾>/ 內 ckpt+yaml 配對）。"""
+    root = models_dir or COMFY_MSS_MODEL_DIR
+    found: List[Dict[str, Any]] = []
+    if not os.path.isdir(root):
+        return found
+    custom_root = os.path.join(root, COMFY_MSS_CUSTOM_DIR_NAME)
+
+    def is_custom_path(path: str) -> bool:
+        return os.path.normcase(os.path.abspath(path)).startswith(os.path.normcase(os.path.abspath(custom_root)) + os.sep)
+
+    # 自訂模型：custom/<資料夾>/ 一層
+    if os.path.isdir(custom_root):
+        try:
+            for entry in sorted(os.listdir(custom_root)):
+                sub = os.path.join(custom_root, entry)
+                if not os.path.isdir(sub):
+                    continue
+                ckpts = [os.path.join(sub, f) for f in sorted(os.listdir(sub))
+                         if f.lower().endswith(_MSS_WEIGHT_EXT)]
+                yamls = [os.path.join(sub, f) for f in sorted(os.listdir(sub))
+                         if f.lower().endswith((".yaml", ".yml"))]
+                if ckpts and yamls:
+                    found.append(_mss_model_info(ckpts[0], yamls[0], entry, "custom"))
+        except Exception:
+            pass
+
+    # 目錄模型：根目錄下（custom/ 以外）任意深度的 ckpt + 同資料夾同名 yaml
+    for dirpath, dirnames, filenames in os.walk(root):
+        if is_custom_path(dirpath):
+            dirnames[:] = []
+            continue
+        by_lower = {f.lower(): f for f in filenames}
+        for f in filenames:
+            if not f.lower().endswith(_MSS_WEIGHT_EXT):
+                continue
+            stem = os.path.splitext(f)[0]
+            yaml_name = by_lower.get(f.lower()[: -len(os.path.splitext(f)[1])] + ".yaml") \
+                or by_lower.get(stem.lower() + ".yml")
+            if yaml_name:
+                found.append(_mss_model_info(
+                    os.path.join(dirpath, f), os.path.join(dirpath, yaml_name), stem, "catalog"))
+    found.sort(key=lambda m: m["name"].lower())
+    return found

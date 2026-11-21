@@ -293,7 +293,7 @@ class UpscalerView(ComfyUIBaseView):
             # Module-scoped: stopping an upscale job must not touch minimax tasks
             task_manager.interrupt_device_tasks(device_id, module="upscaler")
             return (
-                build_progress_html(UPSCALER_MSG_STOPPED, 0.0),
+                build_progress_html(UPSCALER_MSG_STOPPED),
                 gr.update(visible=True),
                 gr.update(visible=False),
             )

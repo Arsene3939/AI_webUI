@@ -4,7 +4,9 @@ ASGI assembly for the routed WebUI (Spec 2026-10-31, 方案A; spike-verified pat
   /            -> tiny HTML page that reads localStorage['webui_last_page']
                   (written by every module page) and JS-redirects to it;
                   minimax is the fallback for first-time visitors.
-  /minimax     -> pages_minimax.PAGE.blocks  (mounted gradio app)
+  /minimax      -> pages_minimax.PAGE.blocks   (mounted gradio app)
+  /comfy_image  -> pages_comfy_image.PAGE.blocks   (Spec 2026-11-21)
+  /comfy_mss    -> pages_comfy_mss.PAGE.blocks     (Spec 2026-11-21)
   /upscaler    -> pages_upscaler.PAGE.blocks
   /strata      -> pages_strata.PAGE.blocks
 
@@ -30,11 +32,13 @@ from config import OUTPUT_DIR
 from components.styles import CUSTOM_CSS, CUSTOM_HEAD_JS, FAVICON_HTML
 
 from .shell import APP_THEME, TAB_SEGMENTS, LAST_PAGE_STORAGE_KEY, build_tab_router_js
-from . import pages_minimax, pages_upscaler, pages_strata
+from . import pages_minimax, pages_comfy_image, pages_comfy_mss, pages_upscaler, pages_strata
 
 # module path -> page instance (also defines valid URL namespace; anything else 404s)
 PAGES: Dict[str, object] = {
     "minimax": pages_minimax.PAGE,
+    "comfy_image": pages_comfy_image.PAGE,
+    "comfy_mss": pages_comfy_mss.PAGE,
     "upscaler": pages_upscaler.PAGE,
     "strata": pages_strata.PAGE,
 }
@@ -49,7 +53,7 @@ __FAVICON__
 (function () {
     var page = '/minimax';
     try { page = localStorage.getItem('%STORAGE_KEY%') || page; } catch (e) {}
-    if (page !== '/minimax' && page !== '/upscaler' && page !== '/strata') page = '/minimax';
+    if (['/minimax','/comfy_image','/comfy_mss','/upscaler','/strata'].indexOf(page) < 0) page = '/minimax';
     location.replace(page);
 })();
 </script>

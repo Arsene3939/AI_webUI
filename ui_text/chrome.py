@@ -11,12 +11,16 @@ from .common import COMMON_MAINT_BTN  # 「🔧 伺服器維護/更新中」逐�
 CHROME_HEADER_TITLE_MINIMAX = "🎬 MiniMax-H3 影片生成系統"
 CHROME_HEADER_TITLE_UPSCALER = "🔍 影片畫質放大系統"
 CHROME_HEADER_TITLE_STRATA = "💬 Strata LLM"
+CHROME_HEADER_TITLE_COMFY_IMAGE = "🎨 Anima 圖片生成系統"
+CHROME_HEADER_TITLE_COMFY_MSS = "🎵 音訊分離系統 (MSS)"
 
 # ── 瀏覽器分頁標題（gr.Blocks(title=…)；webapp/pages_*.py 與 shell 預值）─
 CHROME_SCAFFOLD_TITLE_DEFAULT = "MiniMax-H3 AI Video WebUI"
 CHROME_PAGE_TITLE_MINIMAX = "🎬 MiniMax-H3 影片生成｜AI 影片工作平台"
 CHROME_PAGE_TITLE_UPSCALER = "🔍 畫質放大 (Video Upscaler)｜AI 影片工作平台"
 CHROME_PAGE_TITLE_STRATA = "💬 Strata LLM｜AI 影片工作平台"
+CHROME_PAGE_TITLE_COMFY_IMAGE = "🎨 圖片生成 (Anima)｜AI 影片工作平台"
+CHROME_PAGE_TITLE_COMFY_MSS = "🎵 音訊分離 (MSS)｜AI 影片工作平台"
 
 # ── header 橫幅（build_header_html）：外框、維護橫幅、裝置 ID 徽章 ──────
 # 外框 {} 依序：主標、內網 IP、埠號、裝置徽章字串、維護橫幅
@@ -58,3 +62,5 @@ CHROME_SIDEBAR_TITLE_MD = "### 📊 功能切換"
 CHROME_NAV_MINIMAX = "🎬 影片生成"
 CHROME_NAV_UPSCALER = "🔍 畫質放大"
 CHROME_NAV_STRATA = "💬 文字生成"
+CHROME_NAV_COMFY_IMAGE = "🎨 圖片生成"
+CHROME_NAV_COMFY_MSS = "🎵 音訊分離"
