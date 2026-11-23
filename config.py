@@ -856,6 +856,78 @@ def _mss_model_info(ckpt: str, yaml_path: str, display_name: str, kind: str) -> 
     }
 
 
+# ---- pymss 官方目錄條目對應（Spec 2026-11-21 第二輪：400 修正）----------------
+# comfy-mss 分離節點的 model_name 列舉＝comfy-mss services/catalog.py 的顯示名
+# "[主分類/次分類] 檔名.ckpt"（pymss 條目 name 本身含 .ckpt 副檔名）。送裸主幹名會被
+# validate_prompt 擋下（400），所以掃描時就把 catalog 模型的名字換成顯示名，
+# 讓「清單選項 → 任務參數 → API graph」一路都是後端認得的值。
+_PYMSS_INDEX_CACHE: Optional[Dict[str, Any]] = None
+
+
+def _pymss_catalog_index() -> Dict[str, Any]:
+    """pymss 目錄條目索引：key＝條目名／別名／relpath 小寫正規化（Windows 不分大小寫）。
+    pymss 匯入失敗（未裝）回空 dict，掃描退回檔案主幹名。"""
+    global _PYMSS_INDEX_CACHE
+    if _PYMSS_INDEX_CACHE is not None:
+        return _PYMSS_INDEX_CACHE
+    idx: Dict[str, Any] = {}
+    try:
+        import pymss
+        for entry in pymss.list_models(supported=True):
+            keys = {str(getattr(entry, "name", "")).lower(), str(getattr(entry, "relpath", "")).lower()}
+            for alias in (getattr(entry, "aliases", ()) or ()):
+                keys.add(str(alias).lower())
+            rel = str(getattr(entry, "relpath", "")).replace("\\", "/").lstrip("/")
+            keys.add(rel.replace("/", os.sep).lower())
+            for k in keys:
+                if k:
+                    idx[os.path.normcase(k)] = entry
+    except Exception:
+        pass
+    _PYMSS_INDEX_CACHE = idx
+    return idx
+
+
+def _find_pymss_entry(models_dir: str, ckpt_path: str) -> Optional[Any]:
+    """以「相對於模型根目錄的 relpath」或「檔名」找到 pymss 官方條目。"""
+    idx = _pymss_catalog_index()
+    if not idx:
+        return None
+    try:
+        rel = os.path.relpath(ckpt_path, models_dir).replace("\\", "/")
+    except ValueError:
+        rel = os.path.basename(ckpt_path)
+    return idx.get(os.path.normcase(rel)) or idx.get(os.path.normcase(os.path.basename(ckpt_path)))
+
+
+def _mss_entry_display_name(entry: Any) -> str:
+    """comfy-mss entry_display_name 同式：[主分類/次分類] 名稱（無分類就裸名）。"""
+    name = str(getattr(entry, "name", "")).strip()
+    parts = [getattr(entry, "primary_category", None), getattr(entry, "secondary_category", None)]
+    cat = "/".join(str(p) for p in parts if p)
+    return f"[{cat}] {name}" if cat else name
+
+
+def _mss_entry_stems(entry: Any) -> List[str]:
+    """comfy-mss entry_stems 同式：config_instruments（新版 pymss）優先，
+    退回 target_stem（'Vocals/Instrumental' 以 | 或 / 切）；都沒有回 [] 讓 YAML 值接手。"""
+    raw = getattr(entry, "config_instruments", None) or getattr(entry, "target_stem", None)
+    if not raw:
+        return []
+    import re as _re
+    return [s.strip() for s in _re.split(r"[|/]", str(raw)) if s.strip()]
+
+
+def pymss_expected_missing(models: List[Dict[str, Any]]) -> List[str]:
+    """PYMSS_EXPECTED_MODELS 對照掃描結果（catalog 名換顯示名後結尾比對；custom 直接比名）。"""
+    names = [m["name"] for m in models]
+    missing = []
+    for want in PYMSS_EXPECTED_MODELS:
+        if not any(n == want or n.endswith(f"] {want}") or n.endswith(f"] {want}.ckpt") for n in names):
+            missing.append(want)
+    return missing
+
+
 def list_pymss_models(models_dir: Optional[str] = None) -> List[Dict[str, Any]]:
     """掃描 pymss 模型根目錄，回傳「兩檔齊備」可用模型清單
     （目錄模型 ckpt+同名 yaml；自訂模型 custom/<資料夾>/ 內 ckpt+yaml 配對）。"""
@@ -897,7 +969,18 @@ def list_pymss_models(models_dir: Optional[str] = None) -> List[Dict[str, Any]]:
             yaml_name = by_lower.get(f.lower()[: -len(os.path.splitext(f)[1])] + ".yaml") \
                 or by_lower.get(stem.lower() + ".yml")
             if yaml_name:
-                found.append(_mss_model_info(
-                    os.path.join(dirpath, f), os.path.join(dirpath, yaml_name), stem, "catalog"))
+                ckpt_path = os.path.join(dirpath, f)
+                yaml_path = os.path.join(dirpath, yaml_name)
+                info = _mss_model_info(ckpt_path, yaml_path, stem, "catalog")
+                # 對上 pymss 官方條目時：名字改用 comfy-mss 節點列舉的顯示名，
+                # stems 優先用條目 target_stem（與後端節點實際輸出軌序一致）
+                entry = _find_pymss_entry(root, ckpt_path)
+                if entry is not None:
+                    info["name"] = _mss_entry_display_name(entry)
+                    entry_stems = _mss_entry_stems(entry)
+                    if entry_stems:
+                        info["stems"] = entry_stems
+                    info["model_type"] = str(getattr(entry, "model_type", "") or info["model_type"])
+                found.append(info)
     found.sort(key=lambda m: m["name"].lower())
     return found

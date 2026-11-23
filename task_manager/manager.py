@@ -312,13 +312,18 @@ class TaskManager:
                 self._purge_dispatch_queue_locked([task_id])
                 self._dispatch_cond.notify_all()
 
-            # Remove video file from disk if present
-            if task.video_path and os.path.exists(task.video_path):
-                try:
-                    os.remove(task.video_path)
-                    logger.info("[TaskManager] Deleted video file: %s", task.video_path)
-                except Exception as e:
-                    logger.warning("[TaskManager] Failed to delete video file %s: %s", task.video_path, e)
+            # Remove output media from disk if present（多軌任務：comfy-mss 人聲＋伴奏都要清掉）
+            output_files = []
+            for p in [task.video_path] + list(task.output_paths or []):
+                if p and p not in output_files:
+                    output_files.append(p)
+            for path in output_files:
+                if os.path.exists(path):
+                    try:
+                        os.remove(path)
+                        logger.info("[TaskManager] Deleted output file: %s", path)
+                    except Exception as e:
+                        logger.warning("[TaskManager] Failed to delete output file %s: %s", path, e)
 
             # Remove archived input media (uploaded frames/videos) belonging to this task
             media_archive.remove_task_archives(task_id)

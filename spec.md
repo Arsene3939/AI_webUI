@@ -173,3 +173,105 @@ Python 端評算，尺寸改用既有 `config.calculate_dimensions`，multiple=1
 - anima-turbo LoRA（使用者決定本輪不下載）：UI 選項保留，`loras/` 放入檔後管理頁重新掃描即可選到；
   目前清單非空（有其他 LoRA），turbo 提交會退回「清單第一筆」而不是擋下。
 - 側欄連結 active 高亮比對的是長模組描述字串、頁面傳的是短 module_key——既有行為，本輪未動。
+
+## 本輪施工規畫（2026-11-21 第二輪）— MSS 400 修正 ＋ 人聲/伴奏雙軌混音預覽
+
+### 使用者需求
+1. `/comfy_mss` 任何模型組合送出都 400 Bad Request（http://127.0.0.1:8188/prompt）→ 排查修正。
+2. 每次都輸出「人聲＋伴奏」兩軌；預覽區一根滑桿調整 vocal/inst 混合比例：最左＝純人聲、
+   最右＝純伴奏、正中間＝原曲（vocal+inst 總和），且**播放中能即時調整**。參考
+   `C:\Users\Arsene\Desktop\tools\AI\muscriptor`（web/src/audio.ts：兩 bus 各一個 GainNode，
+   播放中 setTargetAtTime 調 gain，滑桿即 mix 參數）。
+
+### 400 根因（讀 comfy-mss 安裝版原始碼定案）
+- `pymss_mss_separate.model_name` 的 COMBO 列舉＝comfy-mss 的**顯示名**
+  `"[主分類/次分類] 檔名.ckpt"`（services/catalog.py `entry_display_name`；pymss 條目 name 含 `.ckpt`）。
+  我們的 graph 送的是 ckpt 主幹名（`becruily_deux`）→ 不在列舉 → validate_prompt 400。
+  實際兩筆：`[vocal/vocal_instrumental_dual] becruily_deux.ckpt`、`[vocal/vocal_extraction] bs_roformer_voc_hyperacev2.ckpt`；
+  custom 節點 model_name＝custom 資料夾名（`bs_polarformer`，這條本來就對）。
+- 次要地雷（一起修）：`pymss_audio_ensemble.weight_i` 宣告是 **STRING**（parse_weight 才轉 float），
+  我們送 float → 集成圖也會 400。改送字串。
+- 其他核對過沒問題：device=auto ✓、source=huggingface ✓、save 節點 wav/flac/mp3 列舉 ✓、
+  filename 是 forceInput 的 STRING（API 可直接給字串）✓、`MSS_MAX_STEMS=8`（16 槽）與槽位算式一致 ✓、
+  pymss_load_audio 的 audio COMBO＝input 目錄檔名（上傳檔直接命中）✓。
+- 對齊方式：config 掃描時用本地 pymss 目錄條目（`list_models(supported=True)`）把「檔名/relpath」對應到
+  條目，名字改用 comfy-mss 顯示名；stems 優先用條目 `target_stem`（comfy-mss 同邏輯，`Vocals/Instrumental`
+  →兩軌），YAML 退回。兩軌槽位：vocal＝名字含 vocal 的軌（本專案三模型都是第 1 軌）、
+  inst＝其他軌中優先 instrument|inst|other|backing|accompaniment，再退回第一條非人聲軌。
+
+### 雙軌＋混音實作
+- **builder**：單模型＝1 個 separate → 兩個 `pymss_save_audio`（"95" vocal ←槽 2·vi、"96" inst ←槽 2·ii）。
+  集成＝兩個 `pymss_audio_ensemble`（"90" vocal、"91" inst，各接每個模型的對應槽）→ 95/96 兩個存檔。
+  檔名常數 `mss_vocal` / `mss_inst`。
+- **task 層**：`Task.output_paths`（全部完成輸出，第 0 筆＝video_path 主軌）進 to_dict/from_dict；
+  `extract_completed_outputs()` 回全部（節點 id 排序，vocal 95<96 inst）；comfy_progress／server_sync
+  逐筆下載/複製；`delete_task` 連帶清掉所有 output_paths。
+- **單模型選軌 UI**：原「輸出音軌」下拉語義改為「伴奏軌」（人聲固定輸出；選項＝非人聲軌，預設 auto）。
+- **播放器**（muscriptor 同型）：完成後輸出區改 `gr.HTML` 自備播放器 markup（data-attr 帶兩軌
+  gradio file URL）；混合邏輯放站體 head JS（`styles.py` 新增 `MSS_MIX_PLAYER_JS`，server.py head= 附掛）：
+  Web Audio 兩條 bus（fetch→decodeAudioData→GainNode→destination），播放中滑桿 input 直接改 gain
+  （g_v=min(1,2(1-p))、g_i=min(1,2p)，p=0.5 兩條都是 1 ＝ vocal+inst 原曲疊加），附播放/進度/時間/下載連結。
+  poll 用 gr.State 記已顯示任務 id，避免每 tick 重建播放器重複解碼。
+- **紀錄簿**：主預覽＝人聲軌（gr.Audio）；詳情顯示兩軌檔案路徑。
+- 參考工作流 `audio_mss_ensemble_v1.json` 同步改成雙集成＋雙存檔、model_name 用顯示名。
+- ui_text 新增：伴奏軌下拉文案、播放器標籤（純人聲／原曲／純伴奏）、下載連結文字、hint。
+- 測試：builder（雙存檔/雙集成/weight 字串/stem 槽位）、config 掃描顯示名＋target_stem stems（fake pymss 注入）、
+  e2e mock 改兩筆 saved_paths＋output_paths 斷言、page 測試 updated；最後起真的 ComfyUI 後端打
+  /object_info＋/prompt 驗證 200（驗證通過後立即 interrupt 並把後端關回原本離線狀態）。
+
+### 本輪施工完成紀錄（2026-11-21 第二輪）
+**完成項目**
+- **400 修正**：config 掃描把 catalog 模型名換成 comfy-mss 顯示名（`[分類/子分類] 檔名.ckpt`，
+  本地 pymss 目錄條目對映 relpath/檔名）、stems 優先用條目 `target_stem`；集成 `weight_i` 一律轉字串。
+  管理分頁缺檔比對改 `config.pymss_expected_missing`（裸名/顯示名都算有）。
+- **雙軌輸出**：builder 每支圖必存 "95"＝mss_vocal ＋ "96"＝mss_inst（集成時 "90"/"91" 兩顆 ensemble，
+  純人聲模型自動不參與伴奏鏈、伴奏只剩一源時直連存檔、完全沒有時省略 96）。
+  `Task.output_paths` 端到端（to_dict/from_dict、`extract_completed_outputs` 逐筆落地、delete_task 清兩軌）。
+- **混音播放器**：輸出區改 gr.HTML markup＋站體 head JS（muscriptor 同型雙 GainNode bus，
+  g_v=min(1,2(1-p))、g_i=min(1,2p)，正中間＝原曲；播放中 setTargetAtTime 即時調gain、
+  播放/進度/時間/兩軌下載連結；只有一軌時退回純 <audio>）。伴奏下拉改「伴奏軌」語意。
+- **修掉兩個任務層 bug**：①comfy_progress 完成日誌殘留舊變數名 `local_path`（NameError 被 poll 的
+  except 吞掉→worker 無限迴圈，測試掛 25 分鐘才抓到）；②monitor worker 與輪詢 sync 的雙重複製競態
+  （兩份複製會覆蓋 output_paths，播放器 URL 與任務對不上）→ 迴圈開頭加 completed 守衛。
+- 參考工作流 `audio_mss_ensemble_v1.json`：model_name 改顯示名、加伴奏 ensemble＋第二顆 Save Audio、
+  links 兩端槽位全部腳本驗證。
+
+**Gradio 6 注意事項（本輪發現）**：事件輸出的 `gr.State` 不會出現在 gradio API 回傳元組
+（`gr.BrowserState` 會）；`/handle_mss_generate` 的 shown_player 只在站內事件流生效，
+e2e 用 gradio_client 解包要按「剔除 State」的 4 元組。另：click→then→then 鏈條的最後一個流元素
+可能是按鈕切換事件的 update dict，e2e 改為挑「進度含 100% 且播放器為字串」的那一呼。
+
+**驗證結果**
+- pytest：**331 passed**（builder 雙存檔/雙集成/weight 字串/stem 選擇、config 顯示名掃描＋假 pymss
+  注入、expected_missing、page handler 五元組＋播放器 HTML、聯動、UI 結構）。
+- e2e 四套全綠零殘留：comfy_mss（雙 saved_paths、兩軌落地 RIFF、播放器 URL、純人聲模型直連伴奏存檔）、
+  comfy_image、minimax、upscaler。
+- **真的 ComfyUI 後端實測**（驗證後已關回離線）：/object_info 的 model_name 列舉包含兩筆顯示名、
+  `pymss_audio_ensemble.weight_1`＝STRING；雙軌圖 POST /prompt **200**（原 400 消失）；完整跑完真的生成
+  `mss_vocal.wav`＋`mss_inst.wav`（各 176KB，RIFF），驗證檔全數刪除，input/output/outputs 零殘留。
+
+**已知行為（非 bug）**：HyperACEv2 这类純人聲提取模型的組合沒有伴奏軌 → 播放器退回單軌純人聲、
+伴奏下拉自動隱藏；兩軌同名檔（mss_vocal/mss_inst）在 ComfyUI 端由 pymss_save_audio 直接命名。
+
+### 本輪施工完成紀錄（2026-11-22 第三輪）— bs_polarformer 400 追查 ＋ UI 預設值調整
+**使用者需求**：勾 bs_polarformer 仍 400？→ 查證；選項 label 改易讀（model 原名在前、[分類] 保留）；
+預設輸出格式 MP3；預設勾 mel-band-roformer Deux。
+
+**bs_polarformer 追查（真的後端）**
+- `pymss_custom_mss_separate` 列舉實測：model_name=["bs_polarformer"]、model_type 含 bs_roformer
+  → 我們送的值本來就對。單選 polarformer 實測 POST /prompt **200（node_errors 空）並完整生成兩軌**
+  （mss_vocal/mss_inst .wav）。custom 節點列舉在後端**啟動時**建立，模型檔是在後端運行中放進去的
+  → 舊後端程序的列舉可能還是舊狀態；要重啟後端才看得到（本輪驗證已把後端關回離線，下次啟動即全新）。
+- **顺帶挖出真正的集成 bug**：`pymss_audio_ensemble` 的 weight_1..10 **全部是 required**
+  （有 default 但 API 沒給會 `required_input_missing`、該節點執行失敗 → 只存出伴奏軌）。
+  已讓 builder 把十個權重一律補 "1.0"（參與者的照滑桿值）。實測 hyperacev2＋polarformer 集成＋MP3：
+  /prompt 200、node_errors 空、`mss_vocal_00002.mp3`＋`mss_inst_00003.mp3` 兩軌都落地。
+
+**UI 變更**
+- `_choice_label`：易讀原名在前＋[分類/子分類] 後置＋（音軌清單），custom 標 [custom]；
+  實際送後端的 value 仍是 comfy-mss 顯示名，不受影響。
+- 預設：輸出格式 MP3；模型預設勾 `PYMSS_EXPECTED_MODELS[0]`（becruily_deux＝Mel-Band-Roformer Deux）。
+
+**驗證**：全量 pytest **335 passed**；builder（weight 十筆補齊斷言）、page（label/預設值）；
+mss e2e 重跑全綠（四套 e2e 皆綠）；後端殘留清乾淨
+（使用者的 mss_vocal/mss_inst 輸出檔 2026-11-21 23:36–23:55 保留不動）。

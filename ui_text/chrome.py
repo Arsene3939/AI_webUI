@@ -52,7 +52,7 @@ CHROME_HEADER_DEVICE_BADGE_HTML = (
 # ── header 的「手動切換裝置 ID」列（HeaderComponent.render）─────────────
 CHROME_ID_EDIT_BTN = "✏️"
 CHROME_ID_INPUT_LABEL = "切換裝置 ID"
-CHROME_ID_INPUT_PLACEHOLDER = "請輸入 6 位數代碼 (例如 71c8f5)..."
+CHROME_ID_INPUT_PLACEHOLDER = "請輸入 6 位數代碼..."
 CHROME_ID_SAVE_BTN = "確認切換"
 CHROME_ID_CANCEL_BTN = "取消"
 

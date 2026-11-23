@@ -6,7 +6,7 @@ so every other submodule (and the tests) can depend on it without cycles.
 """
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 
 class Task:
@@ -58,6 +58,9 @@ class Task:
         self.stage: str = "preprocessing"
         self.current_node: str = ""
         self.cancel_event: threading.Event = threading.Event()
+        # 全部完成輸出（comfy-mss 一工作流存兩軌：[人聲, 伴奏]；第 0 筆＝video_path 主檔）。
+        # 其他模組只有一筆或空（此時 video_path 仍是唯一輸出）。
+        self.output_paths: list = []
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -72,6 +75,7 @@ class Task:
             "progress": self.progress,
             "message": self.message,
             "video_path": self.video_path,
+            "output_paths": list(self.output_paths or []),
             "created_at": self.created_at,
             "completed_at": self.completed_at,
             "elapsed": self.elapsed,
@@ -95,6 +99,9 @@ class Task:
         t.progress = data.get("progress", 1.0)
         t.message = data.get("message", "")
         t.video_path = data.get("video_path")
+        t.output_paths = [p for p in (data.get("output_paths") or []) if isinstance(p, str)]
+        if not t.output_paths and t.video_path:
+            t.output_paths = [t.video_path]  # 舊紀錄只有一檔
         t.created_at = data.get("created_at", time.time())
         t.completed_at = data.get("completed_at")
         t.elapsed = data.get("elapsed", 0.0)
@@ -112,16 +119,26 @@ OUTPUT_AUDIO_EXTS = (".wav", ".flac", ".mp3")
 OUTPUT_MEDIA_EXTS = OUTPUT_VIDEO_EXTS + OUTPUT_IMAGE_EXTS + OUTPUT_AUDIO_EXTS
 
 
-def extract_completed_output(outputs: dict) -> Optional[dict]:
+def _node_sort_key(nid: str):
+    """節點 id 自然排序（"95" < "96"；數字先於非數字名）。comfy-mss 雙 Save Audio
+    用 id 95/96 分別代表人聲/伴奏軌，歷史 outputs 的 dict 順序不可靠，須自行排序。"""
+    s = str(nid)
+    return (0, int(s), "") if s.isdigit() else (1, 0, s)
+
+
+def extract_completed_outputs(outputs: dict) -> List[dict]:
     """
-    從 ComfyUI /history 的 outputs 段落抽出一筆「已完成輸出」的取回線索：
+    從 ComfyUI /history 的 outputs 段落抽出**全部**「已完成輸出」取回線索（節點 id 排序）：
       {"mode": "view",  "filename","subfolder","folder_type"}  ← videos/gifs/images/audios 條目（經 /view 下載）
       {"mode": "local", "path"}                                ← pymss_save_audio 的 saved_paths（本機絕對路徑，直接複製）
-    沒有可用輸出回 None。圖片/音訊與影片同等對待（Spec 2026-11-21 兩頁新增）。
+    comfy-mss 一工作流有兩個 Save Audio（人聲 95／伴奏 96）→ 回兩筆（Spec 2026-11-21 第二輪）。
+    沒有可用輸出回空清單。圖片/音訊與影片同等對待。
     """
     if not outputs:
-        return None
-    for _nid, nout in outputs.items():
+        return []
+    results: List[dict] = []
+    for _nid in sorted(outputs, key=_node_sort_key):
+        nout = outputs[_nid]
         if not isinstance(nout, dict):
             continue
         # comfy-mss Save Audio：ui.saved_paths ＝ 本機（同機後端）絕對路徑清單
@@ -129,20 +146,28 @@ def extract_completed_output(outputs: dict) -> Optional[dict]:
         if isinstance(saved, (list, tuple)):
             for p in saved:
                 if isinstance(p, str) and p.lower().endswith(OUTPUT_MEDIA_EXTS):
-                    return {"mode": "local", "path": p}
+                    results.append({"mode": "local", "path": p})
+            continue
         items = nout.get("videos") or nout.get("gifs") or nout.get("images") or nout.get("audios") or []
         for it in items:
             if not isinstance(it, dict):
                 continue
             fn = it.get("filename")
             if fn and fn.lower().endswith(OUTPUT_MEDIA_EXTS):
-                return {
+                results.append({
                     "mode": "view",
                     "filename": fn,
                     "subfolder": it.get("subfolder", ""),
                     "folder_type": it.get("type", "output"),
-                }
-    return None
+                })
+    return results
+
+
+def extract_completed_output(outputs: dict) -> Optional[dict]:
+    """主輸出（第一筆）；多軌工作流（comfy-mss 雙 Save Audio）其餘筆見
+    extract_completed_outputs。沒有可用輸出回 None。"""
+    found = extract_completed_outputs(outputs)
+    return found[0] if found else None
 
 
 def _is_same_device(dev_a: Optional[str], dev_b: Optional[str]) -> bool:

@@ -6,7 +6,16 @@
   stems＝training.instruments；model_type：use_pope→bs_roformer、num_bands→mel_band_roformer。
 - resolve_anima_models：與 resolve_model_names 同款把關——非管理員/髒值退回 DEFAULT_ANIMA_*，
   LoRA 則依「預設存在→預設 / 否則第一筆 / 空清單→空字串」退回。
+- 第二輪（400 修正）：對上 pymss 官方條目時 name 換成 comfy-mss 列舉顯示名
+  "[分類/子分類] 檔名.ckpt"、stems 改用條目 target_stem；pymss_expected_missing
+  對照就緒清單（裸名／顯示名都算有）。掃描測試一律 monkeypatch 假索引，
+  不依賴 venv 裡真的裝了 pymss。
 """
+import os
+from types import SimpleNamespace
+
+import pytest
+
 import config
 
 
@@ -40,6 +49,11 @@ training:
 
 
 class TestListPymssModels:
+    @pytest.fixture(autouse=True)
+    def _no_pymss_index(self, monkeypatch):
+        """純檔案掃描語意：假索引＝查無條目 → 名字維持檔案主幹名。"""
+        monkeypatch.setattr(config, "_pymss_catalog_index", lambda: {})
+
     def _root(self, tmp_path):
         root = tmp_path / "pymss"
         _write(root / "vocal/vocal_instrumental_dual/becruily_deux.ckpt")
@@ -87,6 +101,94 @@ class TestListPymssModels:
         assert len(models) == 1
         assert models[0]["stems"] == []
         assert models[0]["model_type"] == "auto"  # 讀不到設定→交給 pymss auto
+
+
+def _fake_entry(name, relpath, primary="vocal", secondary=None, target_stem=None, aliases=()):
+    return SimpleNamespace(name=name, relpath=relpath, primary_category=primary,
+                           secondary_category=secondary, target_stem=target_stem, aliases=aliases)
+
+
+def _index_of(*entries):
+    """重組 config._pymss_catalog_index 的鍵規則（name/relpath/别名，normcase）。"""
+    idx = {}
+    for e in entries:
+        rel = str(e.relpath).replace("\\", "/").lstrip("/")
+        keys = {str(e.name).lower(), rel.lower(), rel.replace("/", os.sep).lower()}
+        keys.update(str(a).lower() for a in (e.aliases or ()))
+        for k in keys:
+            if k:
+                idx[os.path.normcase(k)] = e
+    return idx
+
+
+class TestPymssDisplayNames:
+    """對上 pymss 官方條目 → 名字換成 comfy-mss 列舉顯示名（400 修正的核心）。"""
+
+    def test_catalog_name_uses_comfy_display_name_and_entry_stems(self, tmp_path, monkeypatch):
+        entry = _fake_entry("becruily_deux.ckpt", "vocal/vocal_instrumental_dual/becruily_deux.ckpt",
+                            secondary="vocal_instrumental_dual", target_stem="Vocals/Instrumental")
+        monkeypatch.setattr(config, "_pymss_catalog_index", lambda: _index_of(entry))
+        root = tmp_path / "pymss"
+        _write(root / "vocal/vocal_instrumental_dual/becruily_deux.ckpt")
+        _write(root / "vocal/vocal_instrumental_dual/becruily_deux.yaml", BARE_YAML)  # instruments: [guitar]
+        models = config.list_pymss_models(str(root))
+        assert len(models) == 1
+        m = models[0]
+        assert m["name"] == "[vocal/vocal_instrumental_dual] becruily_deux.ckpt"
+        # 條目 target_stem 覆蓋 YAML 值（後端節點實際輸出軌序以條目為準）
+        assert m["stems"] == ["Vocals", "Instrumental"]
+        assert m["kind"] == "catalog"
+
+    def test_basename_fallback_when_relpath_differs(self, tmp_path, monkeypatch):
+        """模型被使用者搬到非官方路徑：relpath 對不上但檔名對得上 → 仍換顯示名。"""
+        entry = _fake_entry("solo.ckpt", "vocal/vocal_extraction/solo.ckpt",
+                            target_stem="vocals")
+        monkeypatch.setattr(config, "_pymss_catalog_index", lambda: _index_of(entry))
+        root = tmp_path / "pymss"
+        _write(root / "moved/solo.ckpt")
+        _write(root / "moved/solo.yaml", BARE_YAML)
+        models = config.list_pymss_models(str(root))
+        assert [m["name"] for m in models] == ["[vocal] solo.ckpt"]
+        assert models[0]["stems"] == ["vocals"]
+
+    def test_no_entry_keeps_bare_stem_name(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(config, "_pymss_catalog_index", lambda: _index_of(
+            _fake_entry("other.ckpt", "x/other.ckpt")))
+        root = tmp_path / "pymss"
+        _write(root / "mine.ckpt")
+        _write(root / "mine.yaml", BARE_YAML)
+        models = config.list_pymss_models(str(root))
+        assert [m["name"] for m in models] == ["mine"]
+        assert models[0]["stems"] == ["guitar"]  # 查無條目 → YAML 值接手
+
+    def test_display_name_helper(self):
+        e = _fake_entry("a.ckpt", "v/a.ckpt", primary="vocal", secondary=None, target_stem=None)
+        assert config._mss_entry_display_name(e) == "[vocal] a.ckpt"
+        e2 = _fake_entry("b.ckpt", "b.ckpt", primary=None, secondary=None)
+        assert config._mss_entry_display_name(e2) == "b.ckpt"
+
+    def test_entry_stems_pipe_and_slash(self):
+        assert config._mss_entry_stems(_fake_entry("a", "a", target_stem="Vocals|Instrumental")) == ["Vocals", "Instrumental"]
+        assert config._mss_entry_stems(_fake_entry("a", "a", target_stem="bass/piano/drums")) == ["bass", "piano", "drums"]
+        assert config._mss_entry_stems(_fake_entry("a", "a")) == []
+
+
+class TestPymssExpectedMissing:
+    def test_empty_scan_lists_all_expected(self):
+        assert config.pymss_expected_missing([]) == list(config.PYMSS_EXPECTED_MODELS)
+
+    def test_display_and_bare_names_both_count(self):
+        want = config.PYMSS_EXPECTED_MODELS
+        models = [
+            {"name": f"[vocal/vocal_instrumental_dual] {want[0]}.ckpt"},  # 顯示名
+            {"name": want[1]},                                             # 裸名（無條目時的掃描值）
+            {"name": want[2]},                                             # custom 夾名
+        ]
+        assert config.pymss_expected_missing(models) == []
+
+    def test_partial(self):
+        models = [{"name": "[vocal] nope.ckpt"}]
+        assert config.pymss_expected_missing(models) == list(config.PYMSS_EXPECTED_MODELS)
 
 
 class TestResolveAnimaModels:

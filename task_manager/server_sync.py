@@ -19,7 +19,7 @@ import task_manager as _pkg
 from config import COMFY_SERVER_URL
 from utils.logger import get_logger
 
-from .models import Task, extract_completed_output
+from .models import Task, extract_completed_outputs
 
 logger = get_logger("TaskManager")
 
@@ -71,14 +71,18 @@ def sync_task_with_server(
         if h_resp.status_code == 200:
             history = h_resp.json().get(task.prompt_id, {})
             outputs = history.get("outputs", {})
-            # 影片/圖片/音訊/saved_paths 通吃（見 models.extract_completed_output）
-            found = extract_completed_output(outputs)
-            if found:
-                if found["mode"] == "local":
-                    local_path = _pkg.save_local_output(found["path"])
-                else:
-                    local_path = _pkg.download_output_file(found["filename"], found["subfolder"], found["folder_type"], server_url)
-                task.video_path = local_path
+            # 影片/圖片/音訊/saved_paths 通吃（見 models.extract_completed_outputs；
+            # comfy-mss 雙 Save Audio 兩軌全部取回）
+            found_list = extract_completed_outputs(outputs)
+            if found_list:
+                local_paths = []
+                for found in found_list:
+                    if found["mode"] == "local":
+                        local_paths.append(_pkg.save_local_output(found["path"]))
+                    else:
+                        local_paths.append(_pkg.download_output_file(found["filename"], found["subfolder"], found["folder_type"], server_url))
+                task.output_paths = local_paths
+                task.video_path = local_paths[0]
                 task.status = "completed"
                 task.progress = 1.0
                 task.completed_at = time.time()

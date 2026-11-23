@@ -42,7 +42,7 @@ from ui_text import (
 )
 from utils.logger import get_logger
 
-from .models import Task, extract_completed_output
+from .models import Task, extract_completed_outputs
 
 logger = get_logger("TaskManager")
 
@@ -179,6 +179,11 @@ def monitor_worker(
     backend_failures = 0
 
     while True:
+        if task.status == "completed":
+            # 輪詢計時器的 sync_task_with_server 已先把完成輸出取回（雙軌各存一份複製）：
+            # worker 别再複製第二份、别覆盖 output_paths（两份落地档案会让播放器/任务对不上）。
+            stop_ws.set()
+            return
         if task.cancel_event.is_set() or task.status == "interrupted":
             task.status = "interrupted"
             task.stage = "interrupted"
@@ -225,18 +230,22 @@ def monitor_worker(
                 outputs = history.get("outputs", {})
                 # 影片 / 圖片 / 音訊 / saved_paths 一律經同一個抽取器處理
                 # （Spec 2026-11-21：comfy_image 輸出 .png、comfy_mss 輸出 .wav/.flac/.mp3）
-                found = extract_completed_output(outputs) if outputs else None
-                if found:
+                found_list = extract_completed_outputs(outputs) if outputs else []
+                if found_list:
                     task.stage = "postprocessing"
                     task.message = TASK_MSG_SAVING.format(time_str)
                     task.progress = 0.95
-                    if found["mode"] == "local":
-                        logger.info("[Task %s] Output detected on backend disk: %s. Copying...", task.task_id, found["path"])
-                        local_path = _pkg.save_local_output(found["path"])
-                    else:
-                        logger.info("[Task %s] Output detected in ComfyUI: %s. Downloading...", task.task_id, found["filename"])
-                        local_path = _pkg.download_output_file(found["filename"], found["subfolder"], found["folder_type"], server_url)
-                    task.video_path = local_path
+                    # 逐筆取回全部輸出（comfy-mss 雙 Save Audio：人聲＋伴奏兩軌都要落地）
+                    local_paths = []
+                    for found in found_list:
+                        if found["mode"] == "local":
+                            logger.info("[Task %s] Output detected on backend disk: %s. Copying...", task.task_id, found["path"])
+                            local_paths.append(_pkg.save_local_output(found["path"]))
+                        else:
+                            logger.info("[Task %s] Output detected in ComfyUI: %s. Downloading...", task.task_id, found["filename"])
+                            local_paths.append(_pkg.download_output_file(found["filename"], found["subfolder"], found["folder_type"], server_url))
+                    task.output_paths = local_paths
+                    task.video_path = local_paths[0]
                     task.status = "completed"
                     task.stage = "completed"
                     task.progress = 1.0
@@ -244,7 +253,7 @@ def monitor_worker(
                     task.message = TASK_MSG_COMPLETED.format(time_str)
                     stop_ws.set()
                     save()
-                    logger.info("[Task %s] Completed! Saved to: %s (Total time: %s)", task.task_id, local_path, time_str)
+                    logger.info("[Task %s] Completed! Saved to: %s (Total time: %s)", task.task_id, local_paths, time_str)
                     return
 
                 status_info = history.get("status", {})

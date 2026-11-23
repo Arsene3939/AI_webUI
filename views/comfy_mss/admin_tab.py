@@ -5,7 +5,7 @@ comfy-mss 音訊分離管理分頁：沿用 ComfyUIAdminTab，加上 pymss 模�
 from typing import Any, Optional
 import gradio as gr
 from core.comfy_admin_tab import ComfyUIAdminTab
-from config import COMFY_MSS_MODEL_DIR, PYMSS_EXPECTED_MODELS, list_pymss_models
+from config import COMFY_MSS_MODEL_DIR, list_pymss_models, pymss_expected_missing
 from ui_text import (
     COMFY_MSS_ADMIN_TAB_TITLE,
     COMFY_MSS_ADMIN_SECTION_MD,
@@ -33,7 +33,9 @@ class ComfyMssAdminTab(ComfyUIAdminTab):
             f"* `{m['name']}`（{'、'.join(m['stems']) or '?'}）" for m in models
         )
         md = COMFY_MSS_ADMIN_READY_TEMPLATE.format(len(models), ready_lines or "—")
-        missing = [n for n in PYMSS_EXPECTED_MODELS if n not in {m["name"] for m in models}]
+        # 就緒清單的 name 是 comfy-mss 顯示名（"[分類/子分類] 檔名"）；比對邏輯見
+        # config.pymss_expected_missing（裸名／帶前綴都算有）
+        missing = pymss_expected_missing(models)
         if missing:
             missing_lines = "\n".join(f"* `{n}`" for n in missing)
             md += COMFY_MSS_ADMIN_MISSING_TEMPLATE.format(len(missing), missing_lines)

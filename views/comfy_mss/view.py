@@ -3,9 +3,12 @@ comfy-mss 音訊分離 view（/comfy_mss 頁主體，ComfyUI＋comfy-mss 節點�
 一個模型＝單模型分離（可選輸出音軌）；兩個以上＝集成模式（固定合併人聲音軌，
 可調權重）。提交純 API graph 見 workflow_builder；頁面結構與 upscaler 同構。
 """
+import html as _html
+import os
 import time
 import uuid
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 import gradio as gr
 from core.comfy_view import ComfyUIBaseView
 from components.media_player import build_progress_html
@@ -20,11 +23,14 @@ from views.comfy_mss.workflow_builder import (
     MSS_FLAC_BIT_DEPTHS,
     MSS_MP3_BIT_RATES,
     vocal_stem_index,
+    inst_stem_index,
+    non_vocal_stem_indices,
 )
 from config import (
     list_pymss_models,
     get_server_status,
     SERVER_STATUS_UPDATING,
+    PYMSS_EXPECTED_MODELS,
 )
 from core.comfy_client import check_server, upload_media_file
 from task_manager import task_manager, Task
@@ -54,7 +60,6 @@ from ui_text import (
     COMFY_MSS_STANDARDIZE_LABEL,
     COMFY_MSS_GENERATE_BTN,
     COMFY_MSS_STOP_BTN,
-    COMFY_MSS_OUTPUT_LABEL,
     COMFY_MSS_MODELS_NOT_READY,
     COMFY_MSS_TAB_HISTORY,
     COMFY_MSS_HISTORY_PREVIEW_LABEL,
@@ -67,6 +72,18 @@ from ui_text import (
     COMFY_MSS_MSG_UPLOAD_FAILED,
     COMFY_MSS_MSG_MODEL_MISSING,
     COMFY_MSS_MSG_STOPPED,
+    COMFY_MSS_STEM_INFO,
+    COMFY_MSS_PLAYER_TITLE,
+    COMFY_MSS_MIX_LEFT,
+    COMFY_MSS_MIX_CENTER,
+    COMFY_MSS_MIX_RIGHT,
+    COMFY_MSS_MIX_HINT,
+    COMFY_MSS_DL_VOCAL,
+    COMFY_MSS_DL_INST,
+    COMFY_MSS_PLAY_BTN,
+    COMFY_MSS_PLAYER_WAITING,
+    COMFY_MSS_PLAYER_IDLE,
+    COMFY_MSS_PLAYER_NO_INST,
 )
 
 logger = get_logger("ComfyMssView")
@@ -76,14 +93,86 @@ N_WEIGHT_SLIDERS = 3
 
 
 def _choice_label(info: Dict[str, Any]) -> str:
-    stems = "/".join(info.get("stems") or []) or "?"
-    return f"{info['name']} ({stems})"
+    """
+    CheckboxGroup 顯示用「易讀名」：model 原名在前、[分類/子分類] 後置（方便認模型種類）、
+    尾帶音軌清單。選取後送後端的 value 仍是 comfy-mss 列舉顯示名（原名在前只是 labels）。
+    """
+    name = info["name"]
+    if info.get("kind") == "custom":
+        label = f"{name} [custom]"
+    elif name.startswith("[") and "] " in name:
+        bracket, _, base = name.partition("] ")   # bracket 不含結尾的 ]（partition 吃掉了）
+        label = f"{base} {bracket}]"
+    else:
+        label = name
+    stems = "/".join(info.get("stems") or [])
+    return f"{label}（{stems}）" if stems else label
+
+
+def _default_checked(models: List[Dict[str, Any]]) -> List[str]:
+    """預設勾「mel-band-roformer Deux」（PYMSS_EXPECTED_MODELS 首筆）；掃不到就不預選。"""
+    want = PYMSS_EXPECTED_MODELS[0]
+    for m in models:
+        n = m["name"]
+        if n == want or n.endswith(f"] {want}") or n.endswith(f"] {want}.ckpt"):
+            return [n]
+    return []
+
+
+# ── 人聲/伴奏混音播放器（Spec 2026-11-21 第二輪）─────────────────────────────
+# gr.HTML 只負責 markup（含 data-* 音訊 URL）；實際混合/Web Audio 行為在
+# components/styles.py MSS_MIX_PLAYER_JS（站體 head 統一注入），播放中滑桿直接改
+# 兩條 bus 的 gain：g_vocal=min(1,2(1-p))、g_inst=min(1,2p)——正中間兩條都是 1，
+# 人聲＋伴奏疊加＝原曲。muscriptor（web/src/audio.ts）同型設計。
+
+def _mss_file_url(path: str) -> str:
+    """outputs/ 檔走該頁 mount 的 gradio 靜態檔路由（allowed_paths 已含 OUTPUT_DIR）。"""
+    return f"/comfy_mss/gradio_api/file={quote(path.replace(os.sep, '/'))}"
+
+
+def build_mss_player_html(task: Task) -> str:
+    """完成任務 → 混音播放器 HTML（人聲＋伴奏）；只有單軌時退回純 <audio>。"""
+    paths = [p for p in (task.output_paths or []) if p] or ([task.video_path] if task.video_path else [])
+    if not paths:
+        return _html.escape("")
+    vocal_url = _mss_file_url(paths[0])
+    inst_url = _mss_file_url(paths[1]) if len(paths) > 1 else ""
+    links = (
+        f'<div class="mss-dl"><a href="{vocal_url}" download>{COMFY_MSS_DL_VOCAL}</a>'
+        + (f'<a href="{inst_url}" download>{COMFY_MSS_DL_INST}</a>' if inst_url else "")
+        + "</div>"
+    )
+    if not inst_url:
+        return (
+            '<div class="mss-player mss-single">'
+            f'<div class="mss-player-title">{_html.escape(COMFY_MSS_PLAYER_TITLE)}</div>'
+            f'<audio controls preload="metadata" src="{vocal_url}" style="width:100%"></audio>'
+            f'{links}<div class="mss-hint">{_html.escape(COMFY_MSS_PLAYER_NO_INST)}</div>'
+            "</div>"
+        )
+    return (
+        f'<div class="mss-player" data-mss-player data-vocal-url="{vocal_url}" data-inst-url="{inst_url}">'
+        f'<div class="mss-player-title">{_html.escape(COMFY_MSS_PLAYER_TITLE)}</div>'
+        '<div class="mss-row">'
+        f'<button type="button" class="mss-play">{COMFY_MSS_PLAY_BTN}</button>'
+        '<input type="range" class="mss-seek" min="0" max="1000" step="1" value="0">'
+        '<span class="mss-time">0:00 / 0:00</span>'
+        "</div>"
+        '<div class="mss-mix-row">'
+        f'<span class="mss-mix-side">{_html.escape(COMFY_MSS_MIX_LEFT)}</span>'
+        '<input type="range" class="mss-mix" min="0" max="100" value="50">'
+        f'<span class="mss-mix-side">{_html.escape(COMFY_MSS_MIX_RIGHT)}</span>'
+        "</div>"
+        f'<div class="mss-mix-center">⬅ {_html.escape(COMFY_MSS_MIX_CENTER)} ➡</div>'
+        f'{links}<div class="mss-hint">{_html.escape(COMFY_MSS_MIX_HINT)}</div>'
+        "</div>"
+    )
 
 
 def handle_mss_generate(
     audio_file: Optional[str],
     selected_models: Optional[List[str]],
-    stem_choice: Optional[str],
+    inst_choice: Optional[str],
     ensemble_type: str,
     weights: List[Any],
     output_opts: Dict[str, Any],
@@ -91,61 +180,61 @@ def handle_mss_generate(
     device_id: Optional[str] = None,
     current_session_task: Optional[str] = None,
 ):
-    """Generator：上傳音訊 → 建 MSS 任務（單模型或集成）→ 輪詢到完成。"""
+    """
+    Generator：上傳音訊 → 建 MSS 任務（單模型或集成，人聲＋伴奏雙軌）→ 輪詢到完成。
+    yield 五元組 (進度 HTML, 播放器 HTML, 已顯示任務 id, 任務 id, 裝置 id)。
+    """
     if not device_id:
         device_id = f"dev_{uuid.uuid4().hex[:6]}"
+    no_update = gr.update()
 
     if get_server_status() == SERVER_STATUS_UPDATING:
-        yield build_progress_html(COMFY_MSS_MSG_SERVER_UPDATING), None, current_session_task, device_id
+        yield build_progress_html(COMFY_MSS_MSG_SERVER_UPDATING), no_update, no_update, current_session_task, device_id
         return
 
     if not audio_file:
-        yield build_progress_html(COMFY_MSS_MSG_NO_AUDIO), None, current_session_task, device_id
+        yield build_progress_html(COMFY_MSS_MSG_NO_AUDIO), no_update, no_update, current_session_task, device_id
         return
 
     if not selected_models:
-        yield build_progress_html(COMFY_MSS_MSG_NO_MODEL), None, current_session_task, device_id
+        yield build_progress_html(COMFY_MSS_MSG_NO_MODEL), no_update, no_update, current_session_task, device_id
         return
 
     server_ok, msg = check_server()
     if not server_ok:
-        yield build_progress_html(COMFY_MSS_MSG_SERVER_OFFLINE.format(msg)), None, current_session_task, device_id
+        yield build_progress_html(COMFY_MSS_MSG_SERVER_OFFLINE.format(msg)), no_update, no_update, current_session_task, device_id
         return
 
     # 送出前重掃一次：只認實際還在Disk上的配對，避免下拉清單過期導致後端找不到模型
+    # （catalog 模型 name 已是 comfy-mss 節點列舉的顯示名，直接送進 graph 不會 400）
     ready = {m["name"]: m for m in list_pymss_models()}
     models: List[Dict[str, Any]] = []
     for name in selected_models:
         info = ready.get(name)
         if not info:
             yield build_progress_html(
-                COMFY_MSS_MSG_MODEL_MISSING.format(name)), None, current_session_task, device_id
+                COMFY_MSS_MSG_MODEL_MISSING.format(name)), no_update, no_update, current_session_task, device_id
             return
-        models.append(info)
+        models.append(dict(info))
 
     single = len(models) == 1
+    inst_label = ""
     if single:
         stems = models[0]["stems"]
-        if stem_choice and stem_choice in stems:
-            models[0]["stem_index"] = stems.index(stem_choice)
-        else:
-            models[0]["stem_index"] = vocal_stem_index(stems)
-        stem_label = (models[0]["stems"] or ["vocals"])[models[0]["stem_index"]]
-        filename = f"mss_{stem_label}"
-        ensemble = None
+        v_idx = vocal_stem_index(stems)
+        if inst_choice and inst_choice in stems and stems.index(inst_choice) != v_idx:
+            inst_label = inst_choice
     else:
-        for m in models:
-            m["stem_index"] = vocal_stem_index(m["stems"])
-        filename = "mss_ensemble"
-        ensemble = {"type": ensemble_type if ensemble_type in ENSEMBLE_TYPES else "avg_wave",
-                    "weights": list(weights or [])}
+        ensemble_type = ensemble_type if ensemble_type in ENSEMBLE_TYPES else "avg_wave"
 
-    yield build_progress_html(COMFY_MSS_MSG_UPLOADING), None, current_session_task, device_id
+    ensemble = None if single else {"type": ensemble_type, "weights": list(weights or [])}
+
+    yield build_progress_html(COMFY_MSS_MSG_UPLOADING), no_update, no_update, current_session_task, device_id
     try:
         uploaded_fn = upload_media_file(audio_file)
     except Exception as e:
         logger.error("Failed to upload audio to ComfyUI: %s", e)
-        yield build_progress_html(COMFY_MSS_MSG_UPLOAD_FAILED.format(str(e))), None, current_session_task, device_id
+        yield build_progress_html(COMFY_MSS_MSG_UPLOAD_FAILED.format(str(e))), no_update, no_update, current_session_task, device_id
         return
 
     prompt_graph = build_mss_separation_workflow(
@@ -154,7 +243,7 @@ def handle_mss_generate(
         output=output_opts,
         ensemble=ensemble,
         params=params,
-        filename=filename,
+        inst_choice=inst_label or None,
     )
 
     task = task_manager.create_task(
@@ -168,7 +257,7 @@ def handle_mss_generate(
             "ensemble": (not single),
             "ensemble_type": ensemble["type"] if ensemble else "",
             "weights": list(weights or []) if not single else [],
-            "stem": stem_choice or "",
+            "inst_stem": inst_label,
             **output_opts,
         },
         device_id=device_id,
@@ -179,7 +268,12 @@ def handle_mss_generate(
         t = task_manager.get_task(task.task_id, device_id=device_id)
         if not t:
             break
-        yield build_progress_html(t), t.video_path, t.task_id, device_id
+        if t.status == "completed":
+            yield build_progress_html(t), build_mss_player_html(t), t.task_id, t.task_id, device_id
+        elif t.status in ("queued", "running"):
+            yield build_progress_html(t), COMFY_MSS_PLAYER_WAITING, None, t.task_id, device_id
+        else:
+            yield build_progress_html(t), no_update, None, t.task_id, device_id
         if t.status in ["completed", "failed", "interrupted"]:
             break
         time.sleep(0.5)
@@ -213,7 +307,9 @@ class MssSeparationView(ComfyUIBaseView):
         self.generate_btn: Optional[gr.Button] = None
         self.stop_btn: Optional[gr.Button] = None
         self.status: Optional[gr.HTML] = None
-        self.output_audio: Optional[gr.Audio] = None
+        self.output_player: Optional[gr.HTML] = None
+        # 已渲染播放器對應的任務 id：輪詢只在他變動時重建 HTML，避免重播中途換檔
+        self.shown_player: Optional[gr.State] = None
         self.history_gallery = HistoryGalleryComponent(
             module=Task.MODULE_COMFY_MSS,
             output_kind="audio",
@@ -227,7 +323,8 @@ class MssSeparationView(ComfyUIBaseView):
         return [(_choice_label(m), m["name"]) for m in list_pymss_models()]
 
     def render(self, session_ctx: Any) -> gr.Column:
-        choices = self._model_choices()
+        models_info = list_pymss_models()
+        choices = [(_choice_label(m), m["name"]) for m in models_info]
         with gr.Column(visible=True) as self.container:
             with gr.Tabs() as self.tabs:
                 with gr.Tab(COMFY_MSS_TAB_SEPARATE):
@@ -242,7 +339,7 @@ class MssSeparationView(ComfyUIBaseView):
                             )
                             self.model_group = gr.CheckboxGroup(
                                 choices=choices,
-                                value=[],
+                                value=_default_checked(models_info),  # 預設勾 mel-band-roformer Deux
                                 label=COMFY_MSS_MODELS_LABEL,
                                 info=COMFY_MSS_MODELS_INFO if choices else COMFY_MSS_MODELS_NOT_READY,
                             )
@@ -256,11 +353,10 @@ class MssSeparationView(ComfyUIBaseView):
                             self.stem_select = gr.Dropdown(
                                 choices=[], value=None,
                                 label=COMFY_MSS_STEM_LABEL,
+                                info=COMFY_MSS_STEM_INFO,
                                 visible=False,
-                                filterable=False,
                                 # 選項由勾選聯動即時灌入；API／直接提交允許自訂值
-                                # （handler 會拿模型 YAML 的 instruments 實際驗證，
-                                #  不在清單就退回人聲軌）
+                                # （handler 會比對模型 stems，無效就退回自動挑伴奏軌）
                                 allow_custom_value=True,
                             )
                             self.ensemble_type = gr.Dropdown(
@@ -283,7 +379,7 @@ class MssSeparationView(ComfyUIBaseView):
                             with gr.Row():
                                 self.output_format = gr.Radio(
                                     choices=[(f.upper(), f) for f in MSS_OUTPUT_FORMATS],
-                                    value="wav", label=COMFY_MSS_FORMAT_LABEL,
+                                    value="mp3", label=COMFY_MSS_FORMAT_LABEL,  # 預設 MP3（Spec 2026-11-22）
                                 )
                                 self.sample_rate = gr.Radio(
                                     choices=list(MSS_SAMPLE_RATES),
@@ -301,10 +397,9 @@ class MssSeparationView(ComfyUIBaseView):
 
                         with gr.Column(scale=1):
                             self.status = gr.HTML(value=build_progress_html(None))
-                            self.output_audio = gr.Audio(
-                                label=COMFY_MSS_OUTPUT_LABEL, type="filepath",
-                                interactive=False,
-                            )
+                            # 人聲/伴奏雙軌＋混音滑桿（行為在 styles.MSS_MIX_PLAYER_JS）
+                            self.output_player = gr.HTML(value=COMFY_MSS_PLAYER_IDLE)
+                            self.shown_player = gr.State(value=None)
 
                     with gr.Accordion(COMFY_MSS_ADVANCED_ACCORDION, open=False):
                         with gr.Row():
@@ -333,7 +428,10 @@ class MssSeparationView(ComfyUIBaseView):
         return self.container
 
     def _selection_updates(self, selected: List[str]):
-        """勾選模型清單改變 → 單模型：音軌下拉；多模型：集成演算法＋權重滑桿。"""
+        """
+        勾選模型清單改變 → 單模型：伴奏軌下拉（人聲軌固定輸出，只挑伴奏要哪條；
+        純人聲模型沒有伴奏軌就整個隐藏）；多模型：集成演算法＋權重滑桿。
+        """
         selected = selected or []
         ready = {m["name"]: m for m in list_pymss_models()}
         stem_updates = gr.update(choices=[], value=None, visible=False)
@@ -341,8 +439,12 @@ class MssSeparationView(ComfyUIBaseView):
             info = ready.get(selected[0])
             if info:
                 stems = info["stems"]
-                default = stems[vocal_stem_index(stems)] if stems else None
-                stem_updates = gr.update(choices=stems, value=default, visible=True)
+                cand = non_vocal_stem_indices(stems)
+                if cand:
+                    best = inst_stem_index(stems)
+                    default = stems[best] if best is not None else stems[cand[0]]
+                    stem_updates = gr.update(
+                        choices=[stems[i] for i in cand], value=default, visible=True)
         ens_update = gr.update(
             value="avg_wave",
             visible=len(selected) >= 2,
@@ -383,7 +485,7 @@ class MssSeparationView(ComfyUIBaseView):
                 outputs=[self.model_group],
             )
 
-        def generate_wrapper(audio_file, selected_models, stem_choice, ensemble_type,
+        def generate_wrapper(audio_file, selected_models, inst_choice, ensemble_type,
                              w1, w2, w3, output_format, sample_rate,
                              wav_bd, flac_bd, mp3_br, batch_size, overlap_size, chunk_size,
                              tta, normalize, standardize, session_task, device_id):
@@ -406,10 +508,10 @@ class MssSeparationView(ComfyUIBaseView):
                 "enable_tta": bool(tta),
                 "standardize": bool(standardize),
             }
-            for progress_html, audio_out, task_id, dev_id in handle_mss_generate(
+            for progress_html, player_html, shown_id, task_id, dev_id in handle_mss_generate(
                 audio_file=audio_file,
                 selected_models=selected_models,
-                stem_choice=stem_choice,
+                inst_choice=inst_choice,
                 ensemble_type=ensemble_type,
                 weights=weights,
                 output_opts=output_opts,
@@ -417,7 +519,7 @@ class MssSeparationView(ComfyUIBaseView):
                 device_id=device_id,
                 current_session_task=session_task,
             ):
-                yield progress_html, audio_out, task_id, dev_id
+                yield progress_html, player_html, shown_id, task_id, dev_id
 
         if self.generate_btn:
             self.generate_btn.click(
@@ -449,7 +551,8 @@ class MssSeparationView(ComfyUIBaseView):
                 ],
                 outputs=[
                     self.status,
-                    self.output_audio,
+                    self.output_player,
+                    self.shown_player,
                     session_ctx.session_task_state,
                     session_ctx.device_id_state,
                 ],
@@ -476,20 +579,28 @@ class MssSeparationView(ComfyUIBaseView):
                 api_name="handle_stop_mss",
             )
 
-        def poll_progress(device_id, session_task_id):
+        def poll_progress(device_id, session_task_id, shown_id):
+            # 六個輸出：進度、播放器 HTML、已顯示任務 id、生成鈕、停止鈕、歷史下拉
+            idle = (gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update())
             if not device_id:
-                return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+                return idle
             task = task_manager.get_active_task_for_device(device_id, module=Task.MODULE_COMFY_MSS)
             if not task:
                 task = task_manager.get_task(session_task_id, device_id=device_id, module=Task.MODULE_COMFY_MSS)
             if not task:
-                return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+                return idle
 
             if task.status == "completed":
                 history_choices = get_history_dropdown_choices(device_id, module=Task.MODULE_COMFY_MSS)
+                # 只在播放器還沒顯示這支任務的雙軌結果時重建（滑桿／播放進度不會被刷掉）
+                if shown_id != task.task_id:
+                    player_update, new_shown = build_mss_player_html(task), task.task_id
+                else:
+                    player_update, new_shown = gr.update(), shown_id
                 return (
                     build_progress_html(task),
-                    task.video_path,
+                    player_update,
+                    new_shown,
                     gr.update(visible=True),
                     gr.update(visible=False),
                     gr.update(choices=history_choices),
@@ -497,7 +608,8 @@ class MssSeparationView(ComfyUIBaseView):
             elif task.status in ("running", "queued"):
                 return (
                     build_progress_html(task),
-                    gr.update(),
+                    COMFY_MSS_PLAYER_WAITING,
+                    None,
                     gr.update(visible=False),
                     gr.update(visible=True),
                     gr.update(),
@@ -506,19 +618,21 @@ class MssSeparationView(ComfyUIBaseView):
                 return (
                     build_progress_html(task),
                     gr.update(),
+                    gr.update(),
                     gr.update(visible=True),
                     gr.update(visible=False),
                     gr.update(),
                 )
-            return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+            return idle
 
         if poll_timer:
             poll_timer.tick(
                 poll_progress,
-                inputs=[session_ctx.device_id_state, session_ctx.session_task_state],
+                inputs=[session_ctx.device_id_state, session_ctx.session_task_state, self.shown_player],
                 outputs=[
                     self.status,
-                    self.output_audio,
+                    self.output_player,
+                    self.shown_player,
                     self.generate_btn,
                     self.stop_btn,
                     self.history_gallery.dropdown,
