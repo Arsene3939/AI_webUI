@@ -95,8 +95,8 @@ class StrataAdminTab(BaseAdminTab):
         )
 
     def register_custom_events(self, session_ctx: Any) -> None:
-        def on_save(base_url, api_key, request: gr.Request = None):
-            if not AdminManager.is_super_user(request):
+        def on_save(base_url, api_key, device_id, request: gr.Request = None):
+            if not AdminManager.is_super_user(request, device_id):
                 return STRATA_NO_PERM_MSG
             ok, msg = set_strata_settings(base_url, api_key)
             if ok:
@@ -106,7 +106,7 @@ class StrataAdminTab(BaseAdminTab):
 
         self.save_conn_btn.click(
             on_save,
-            inputs=[self.api_base_input, self.api_key_input],
+            inputs=[self.api_base_input, self.api_key_input, session_ctx.device_id_state],
             outputs=[self.strata_admin_msg],
         )
         self.refresh_status_btn.click(

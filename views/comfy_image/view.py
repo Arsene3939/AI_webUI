@@ -347,7 +347,7 @@ class ComfyImageView(ComfyUIBaseView):
 
         def generate_wrapper(positive, negative, aspect, quality, seed, turbo, lora,
                              unet, clip, vae, session_task, device_id, request: gr.Request = None):
-            is_admin = AdminManager.is_super_user(request)
+            is_admin = AdminManager.is_super_user(request, device_id)
             for progress_html, image_out, task_id, dev_id in handle_anima_generate(
                 positive_prompt=positive,
                 negative_prompt=negative,

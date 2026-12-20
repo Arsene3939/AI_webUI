@@ -115,3 +115,80 @@ class TestModelSelectorUI:
             card.render()
             assert card.model_row is None
             assert card.model_unet is None
+
+
+class TestGenerateEventWiring:
+    """Spec 2026-11-23 第六輪回歸：生成事件 inputs 與 handler 位置參數必須一一對齊。
+    曾因 handler 在 device_id 後夾著死參數 custom_w/custom_h，四個管理員模型下拉整體錯位
+    （UNet→custom_w … 影片VAE→unet_name），resolve_model_names 靜默退回預設，管理員怎麼選都沒用。"""
+
+    TABS = [
+        ("views.minimax.tabs.t2v_tab", "T2VTab", "handle_t2v_generate"),
+        ("views.minimax.tabs.i2v_tab", "I2VTab", "handle_i2v_generate"),
+        ("views.minimax.tabs.r2v_tab", "R2VTab", "handle_r2v_generate"),
+    ]
+
+    @pytest.mark.parametrize("mod_name,cls_name,api_name", TABS)
+    def test_model_dropdowns_bind_to_model_params(self, mod_name, cls_name, api_name):
+        import importlib
+        import inspect
+        from core.session_context import SessionContext
+        mod = importlib.import_module(mod_name)
+        with gr.Blocks() as demo:
+            ctx = SessionContext().render()
+            tab = getattr(mod, cls_name)().render()
+            tab.register_events(ctx.session_task_state, ctx.device_id_state)
+        fn = next(f for f in demo.fns.values() if f.api_name == api_name)
+        card = tab.params_card
+        # 事件的最後四個 input 就是四個模型下拉（順序固定）
+        assert fn.inputs[-4:] == [card.model_unet, card.model_clip, card.model_video_vae, card.model_audio_vae]
+        # 以 handler 真實簽名綁定：每個 input 的位置對到的參數名
+        bound = inspect.signature(getattr(mod, api_name)).bind(*range(len(fn.inputs))).arguments
+        by_pos = {v: k for k, v in bound.items()}
+        n = len(fn.inputs)
+        assert [by_pos[n - 4], by_pos[n - 3], by_pos[n - 2], by_pos[n - 1]] == \
+            ["unet_name", "clip_name", "video_vae", "audio_vae"]
+        assert by_pos[n - 5] == "device_id"
+
+    def _run_t2v(self, monkeypatch, fake_models_root, is_admin):
+        import views.minimax.tabs.t2v_tab as t2v
+        from core.admin_manager import AdminManager
+        from task_manager import task_manager
+        monkeypatch.setattr(AdminManager, "is_super_user", lambda request=None, device_id=None: is_admin)
+        monkeypatch.setattr(t2v, "get_server_status", lambda: config.SERVER_STATUS_OK)  # 不受真實維護旗標影響
+        captured = {}
+
+        def fake_build(**kw):
+            captured["build"] = kw
+            return {"graph": True}
+
+        def fake_start(task, graph):
+            captured["task"] = task
+            task.status = "completed"
+
+        monkeypatch.setattr(t2v, "build_t2v_workflow", fake_build)
+        monkeypatch.setattr(task_manager, "start_background_task", fake_start)
+        # 與生成事件同樣以「位置參數」呼叫（重現錯位 bug 的呼叫方式）
+        list(t2v.handle_t2v_generate(
+            "a prompt", "16:9 (橫向風景)", "5 (1.0 MP - 標準推薦)", 2.0, 1, 20, 1.0,
+            "res_multistep", "simple", None, "dev_wiring",
+            "sub/seedvr2.safetensors", "legacy_clip.safetensors",
+            "video_vae.safetensors", "video_vae.safetensors",
+        ))
+        return captured
+
+    def test_admin_choice_reaches_workflow_and_history(self, monkeypatch, fake_models_root):
+        cap = self._run_t2v(monkeypatch, fake_models_root, is_admin=True)
+        b = cap["build"]
+        assert b["unet_name"] == "sub/seedvr2.safetensors"
+        assert b["clip_name"] == "legacy_clip.safetensors"
+        assert b["video_vae_name"] == "video_vae.safetensors"
+        assert b["audio_vae_name"] == "video_vae.safetensors"
+        p = cap["task"].params
+        assert (p["unet"], p["clip"]) == ("sub/seedvr2.safetensors", "legacy_clip.safetensors")
+
+    def test_non_admin_choice_still_falls_back(self, monkeypatch, fake_models_root):
+        cap = self._run_t2v(monkeypatch, fake_models_root, is_admin=False)
+        b = cap["build"]
+        assert (b["unet_name"], b["clip_name"]) == (DEFAULT_UNET, DEFAULT_CLIP)
+        assert (b["video_vae_name"], b["audio_vae_name"]) == (DEFAULT_VIDEO_VAE, DEFAULT_AUDIO_VAE)

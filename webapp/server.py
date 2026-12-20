@@ -24,12 +24,14 @@ from typing import Dict, List, Optional
 
 import gradio as gr
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse
 
 from config import OUTPUT_DIR
-from components.styles import CUSTOM_CSS, CUSTOM_HEAD_JS, FAVICON_HTML
+from components.styles import CUSTOM_CSS, CUSTOM_HEAD_JS, FAVICON_HTML, PWA_THEME_COLOR
+from ui_text import CHROME_PWA_NAME, CHROME_PWA_SHORT_NAME
+from utils.app_icons import ICON_FILES, ensure_app_icons
 
 from .shell import APP_THEME, TAB_SEGMENTS, LAST_PAGE_STORAGE_KEY, build_tab_router_js
 from . import pages_minimax, pages_comfy_image, pages_comfy_mss, pages_upscaler, pages_strata
@@ -49,6 +51,7 @@ ROOT_HTML = """<!DOCTYPE html>
 <meta charset="utf-8">
 <title>AI 影片工作平台</title>
 __FAVICON__
+<link rel="manifest" href="/manifest.json">
 <script>
 (function () {
     var page = '/minimax';
@@ -85,6 +88,9 @@ def create_asgi_app(extra_allowed_paths: Optional[List[str]] = None) -> FastAPI:
 
     app = FastAPI(title="AI WebUI Multi-Module Platform")
 
+    # 手機桌面捷徑／安裝用圖示（Spec 2026-11-23 第七輪）：缺檔或比原圖舊才重產，平時 no-op
+    ensure_app_icons(ASSETS_DIR)
+
     @app.get("/", include_in_schema=False)
     def root_redirect_page():
         return HTMLResponse(ROOT_HTML)
@@ -96,6 +102,34 @@ def create_asgi_app(extra_allowed_paths: Optional[List[str]] = None) -> FastAPI:
         if os.path.exists(icon):
             return FileResponse(icon, media_type="image/png")
         return HTMLResponse("", status_code=404)
+
+    # Web App Manifest：gradio 每頁輸出的是根絕對路徑 <link rel="manifest" href="/manifest.json">，
+    # 而頁面掛在 /<module> 子路徑 → 根這裡必須接住，否則 404 時 Android Chrome 的
+    # 「安裝此應用程式／加到主畫面」只會用預設圖示。start_url="/" 會跳回上次使用的模組頁。
+    @app.get("/manifest.json", include_in_schema=False)
+    def web_app_manifest():
+        icons = []
+        for name, (size, style) in ICON_FILES.items():
+            if style == "touch" or not os.path.exists(os.path.join(ASSETS_DIR, name)):
+                continue
+            icons.append({
+                "src": f"/assets/{name}",
+                "sizes": f"{size}x{size}",
+                "type": "image/png",
+                "purpose": style,
+            })
+        manifest = {
+            "id": "/",
+            "name": CHROME_PWA_NAME,
+            "short_name": CHROME_PWA_SHORT_NAME,
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "background_color": PWA_THEME_COLOR,
+            "theme_color": PWA_THEME_COLOR,
+            "icons": icons,
+        }
+        return JSONResponse(manifest, media_type="application/manifest+json")
 
     if os.path.isdir(ASSETS_DIR):
         app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")

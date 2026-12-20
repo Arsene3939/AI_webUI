@@ -51,7 +51,7 @@ class MiniMaxAdminTab(ComfyUIAdminTab):
         self.all_tasks_dropdown: Optional[gr.Dropdown] = None
         self.delete_task_btn: Optional[gr.Button] = None
         self.video_preview: Optional[gr.Video] = None
-        self.task_detail: Optional[gr.Markdown] = None
+        self.task_detail: Optional[gr.HTML] = None
         self.director_prompt_editor: Optional[gr.Textbox] = None
         self.director_prompt_reload_btn: Optional[gr.Button] = None
         self.director_prompt_save_btn: Optional[gr.Button] = None
@@ -96,7 +96,8 @@ class MiniMaxAdminTab(ComfyUIAdminTab):
             with gr.Column(scale=1):
                 self.video_preview = gr.Video(label=ADMIN_VIDEO_PREVIEW_LABEL, autoplay=False)
             with gr.Column(scale=1):
-                self.task_detail = gr.Markdown(ADMIN_TASK_DETAIL_INIT_MD)
+                # 詳細資料卡是 HTML（core/task_display），與歷史頁共用樣式
+                self.task_detail = gr.HTML(ADMIN_TASK_DETAIL_INIT_MD)
 
         # 導演系統提示詞維護區（admin tab 本身已是 Super User 限定，不需再另外門控）
         gr.Markdown(ADMIN_DIRECTOR_SECTION_MD)
@@ -111,27 +112,29 @@ class MiniMaxAdminTab(ComfyUIAdminTab):
         self.director_prompt_status = gr.HTML("", elem_classes=["backend-status-box"])
 
     def register_comfy_events(self, session_ctx: Any) -> None:
-        """Binds task filtering, selection, and deletion event listeners."""
+        """Binds task filtering, selection, and deletion event listeners.
+        門護同時帶 request（IP）與 device_id_state（裝置 ID 白名單）。"""
+        device_state = session_ctx.device_id_state
         for trigger in [self.device_filter.change, self.status_filter.change, self.refresh_all_tasks_btn.click]:
             trigger(
                 AdminManager.apply_task_filter,
-                inputs=[self.device_filter, self.status_filter, self.all_tasks_dropdown],
+                inputs=[self.device_filter, self.status_filter, self.all_tasks_dropdown, device_state],
                 outputs=[self.all_tasks_dropdown, self.device_filter],
             )
 
         self.all_tasks_dropdown.change(
             AdminManager.on_select_admin_task,
-            inputs=[self.all_tasks_dropdown],
+            inputs=[self.all_tasks_dropdown, device_state],
             outputs=[self.video_preview, self.task_detail],
         )
         self.delete_task_btn.click(
             AdminManager.on_delete_admin_task,
-            inputs=[self.all_tasks_dropdown, self.device_filter, self.status_filter],
+            inputs=[self.all_tasks_dropdown, self.device_filter, self.status_filter, device_state],
             outputs=[self.all_tasks_dropdown, self.video_preview, self.task_detail, self.device_filter],
         )
         self.clean_failed_btn.click(
             AdminManager.on_clean_failed_tasks,
-            inputs=[self.device_filter, self.status_filter],
+            inputs=[self.device_filter, self.status_filter, device_state],
             outputs=[self.all_tasks_dropdown, self.video_preview, self.task_detail, self.device_filter],
         )
 

@@ -1,7 +1,9 @@
 """
-Administrator authorization, IP whitelist management, and backend maintenance supervisor.
+Administrator authorization, admin device-ID list management,
+and backend maintenance supervisor.
 """
 import os
+import re
 import json
 import time
 import socket
@@ -30,6 +32,7 @@ from core.comfy_client import (
     interrupt_execution,
     clear_comfyui_queue,
 )
+from core.task_display import build_task_detail_html
 from task_manager import task_manager
 from ui_text import (
     ADMIN_BADGE_OK_HTML,
@@ -52,19 +55,18 @@ from ui_text import (
     ADMIN_HW_VAL_DISK,
     ADMIN_HW_VAL_USAGE,
     ADMIN_INTERRUPTED_MSG,
-    ADMIN_IP_ADDED_MSG,
-    ADMIN_IP_BAD_FORMAT_MSG,
-    ADMIN_IP_EMPTY_MSG,
-    ADMIN_IP_EXISTS_MSG,
-    ADMIN_IP_IS_LOCAL_MSG,
-    ADMIN_IP_LIST_HTML,
-    ADMIN_IP_LOCAL_CHIPS_HTML,
-    ADMIN_IP_NONE_CHIP_HTML,
-    ADMIN_IP_CHIP_ADMIN_HTML,
-    ADMIN_IP_NOT_IN_LIST_MSG,
-    ADMIN_IP_PICK_MSG,
-    ADMIN_IP_REMOVE_PLACEHOLDER,
-    ADMIN_IP_REMOVED_MSG,
+    ADMIN_DEV_ADDED_MSG,
+    ADMIN_DEV_BAD_ID_MSG,
+    ADMIN_DEV_EMPTY_MSG,
+    ADMIN_DEV_EXISTS_MSG,
+    ADMIN_DEV_NOT_IN_LIST_MSG,
+    ADMIN_DEV_PICK_MSG,
+    ADMIN_DEV_REMOVED_MSG,
+    ADMIN_DEVICE_CHIP_HTML,
+    ADMIN_DEVICE_LIST_HTML,
+    ADMIN_DEVICE_NONE_CHIP_HTML,
+    ADMIN_DEVICE_REMOVE_PLACEHOLDER,
+    ADMIN_LOCAL_CHIPS_HTML,
     ADMIN_NO_PERM_LOCAL_MSG,
     ADMIN_NO_PERM_MSG,
     ADMIN_NO_PERM_SHUTDOWN_MSG,
@@ -86,7 +88,6 @@ from ui_text import (
     ADMIN_STATUS_QUEUED_LABEL,
     ADMIN_STATUS_RUNNING_LABEL,
     ADMIN_TASK_CHOICE_FMT,
-    ADMIN_TASK_DETAIL_MD,
     ADMIN_TASK_DELETED_MSG,
     ADMIN_TASK_ICON_DONE,
     ADMIN_TASK_ICON_FAILED,
@@ -105,44 +106,45 @@ from utils.logger import get_logger
 
 logger = get_logger("AdminManager")
 
-ADMIN_IPS_FILE = os.path.join(OUTPUT_DIR, "admin_ips.json")
-_admin_ips_lock = threading.Lock()
+ADMIN_DEVICES_FILE = os.path.join(OUTPUT_DIR, "admin_devices.json")
+_admin_devices_lock = threading.Lock()
+# 裝置 ID 格式（瀏覽器產生的是 dev_xxxxxx；容錯讓手輸的英數字底線連字號也能用）
+_DEVICE_ID_RE = re.compile(r"[\w\-]{1,64}")
 
 
 class AdminManager:
-    """Manages administrator IP whitelisting, superuser checks, and maintenance control."""
+    """
+    Manages administrator whitelisting, superuser checks, and maintenance control.
+
+    授權來源（任一命中即管理員，Spec 2026-11-23 第五輪）：
+      1. 本機驗證 IP：迴環（127.0.0.1 / ::1）與本機自己的網卡 IP——自動、免設定
+      2. 手動加入的裝置 ID：比對瀏覽器帶入的 BrowserState 裝置 ID
+    其他 IP 一律不認；不再有手動 IP 白名單。
+    """
 
     @staticmethod
-    def load_admin_ip_list() -> List[str]:
-        if not os.path.exists(ADMIN_IPS_FILE):
+    def load_admin_device_list() -> List[str]:
+        if not os.path.exists(ADMIN_DEVICES_FILE):
             return []
         try:
-            with _admin_ips_lock:
-                with open(ADMIN_IPS_FILE, "r", encoding="utf-8") as f:
+            with _admin_devices_lock:
+                with open(ADMIN_DEVICES_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    if isinstance(data, list):
-                        return [str(ip).strip() for ip in data if str(ip).strip()]
+            if isinstance(data, list):
+                return [str(d).strip() for d in data if str(d).strip()]
         except Exception as e:
-            logger.warning("Failed to load admin IP list: %s", e)
+            logger.warning("Failed to load admin device list: %s", e)
         return []
 
     @staticmethod
-    def save_admin_ip_list(ip_list: List[str]):
+    def save_admin_device_list(device_list: List[str]):
         os.makedirs(OUTPUT_DIR, exist_ok=True)
         try:
-            with _admin_ips_lock:
-                with open(ADMIN_IPS_FILE, "w", encoding="utf-8") as f:
-                    json.dump(sorted(list(set(ip_list))), f, ensure_ascii=False, indent=2)
+            with _admin_devices_lock:
+                with open(ADMIN_DEVICES_FILE, "w", encoding="utf-8") as f:
+                    json.dump(sorted(set(device_list)), f, ensure_ascii=False, indent=2)
         except Exception as e:
-            logger.warning("Failed to save admin IP list: %s", e)
-
-    @staticmethod
-    def is_valid_ip_address(ip_str: str) -> bool:
-        try:
-            ipaddress.ip_address(ip_str.strip())
-            return True
-        except Exception:
-            return False
+            logger.warning("Failed to save admin device list: %s", e)
 
     @classmethod
     def normalize_ip(cls, host: str) -> str:
@@ -156,6 +158,7 @@ class AdminManager:
 
     @classmethod
     def get_local_ip_set(cls) -> set:
+        """本機驗證 IP：迴環＋本機網卡 IP（請求從這台電腦自己發出時的來源位址）。"""
         ips = {"127.0.0.1", "::1", "localhost", "testclient"}
         try:
             hostname = socket.gethostname()
@@ -167,13 +170,17 @@ class AdminManager:
             ips.add(get_lan_ip())
         except Exception:
             pass
-        for custom_ip in cls.load_admin_ip_list():
-            ips.add(custom_ip)
-            ips.add(cls.normalize_ip(custom_ip))
         return ips
 
     @classmethod
-    def is_super_user(cls, request: Optional[gr.Request] = None) -> bool:
+    def is_super_user(cls, request: Optional[gr.Request] = None,
+                      device_id: Optional[str] = None) -> bool:
+        # 1. 手動授權的裝置 ID：瀏覽器帶入的 BrowserState 命中即管理員
+        dev = str(device_id or "").strip()
+        if dev and dev in cls.load_admin_device_list():
+            return True
+
+        # 2. 本機驗證 IP（迴環／本機網卡）；其他 IP 一律不認
         if request is None:
             return False
         client = getattr(request, "client", None)
@@ -182,30 +189,19 @@ class AdminManager:
             return False
 
         clean_host = cls.normalize_ip(host)
-
-        # 1. Loopback addresses are guaranteed local administrator
         try:
-            ip_obj = ipaddress.ip_address(clean_host)
-            if ip_obj.is_loopback:
+            if ipaddress.ip_address(clean_host).is_loopback:
                 return True
         except Exception:
             pass
 
-        # 2. Check directly against local and configured admin set
         local_set = cls.get_local_ip_set()
-        if host in local_set or clean_host in local_set:
-            return True
-
-        # 3. Check normalized comparison against admin IP list
-        for admin_ip in cls.load_admin_ip_list():
-            if clean_host == cls.normalize_ip(admin_ip):
-                return True
-
-        return False
+        return host in local_set or clean_host in local_set
 
     @classmethod
-    def check_super_user_visibility(cls, request: gr.Request) -> dict:
-        return gr.update(visible=cls.is_super_user(request))
+    def check_super_user_visibility(cls, request: gr.Request = None,
+                                    device_id: Optional[str] = None) -> dict:
+        return gr.update(visible=cls.is_super_user(request, device_id))
 
     @classmethod
     def build_admin_status_badge(cls) -> str:
@@ -214,71 +210,60 @@ class AdminManager:
         return ADMIN_BADGE_UPDATING_HTML
 
     @classmethod
-    def build_admin_ip_list_html(cls) -> str:
-        admin_ips = cls.load_admin_ip_list()
-        lan = get_lan_ip()
-
-        default_chips = ADMIN_IP_LOCAL_CHIPS_HTML.format(lan)
-
-        if not admin_ips:
-            custom_chips = ADMIN_IP_NONE_CHIP_HTML
-        else:
-            chips = [ADMIN_IP_CHIP_ADMIN_HTML.format(ip) for ip in admin_ips]
-            custom_chips = "".join(chips)
-
-        return ADMIN_IP_LIST_HTML.format(default_chips, custom_chips)
+    def build_admin_device_list_html(cls) -> str:
+        devices = cls.load_admin_device_list()
+        local_chips = ADMIN_LOCAL_CHIPS_HTML.format(get_lan_ip())
+        chips = "".join(ADMIN_DEVICE_CHIP_HTML.format(dev) for dev in devices)
+        return ADMIN_DEVICE_LIST_HTML.format(local_chips, chips or ADMIN_DEVICE_NONE_CHIP_HTML)
 
     @classmethod
-    def get_admin_ip_remove_choices(cls) -> List[str]:
-        ips = cls.load_admin_ip_list()
-        return ips if ips else [ADMIN_IP_REMOVE_PLACEHOLDER]
+    def get_admin_device_remove_choices(cls) -> List[str]:
+        devices = cls.load_admin_device_list()
+        return devices if devices else [ADMIN_DEVICE_REMOVE_PLACEHOLDER]
 
     @classmethod
-    def on_add_admin_ip(cls, new_ip: str, request: gr.Request = None):
-        if not cls.is_super_user(request):
-            return cls.build_admin_ip_list_html(), gr.update(), ADMIN_NO_PERM_MSG
+    def on_add_admin_device(cls, new_device: str, device_id: str = None, request: gr.Request = None):
+        """把瀏覽器裝置 ID 加入管理員名單。"""
+        if not cls.is_super_user(request, device_id):
+            return cls.build_admin_device_list_html(), gr.update(), ADMIN_NO_PERM_MSG
 
-        ip_clean = (new_ip or "").strip()
-        if not ip_clean:
-            return cls.build_admin_ip_list_html(), gr.update(choices=cls.get_admin_ip_remove_choices()), ADMIN_IP_EMPTY_MSG
+        dev_clean = (new_device or "").strip()
+        if not dev_clean:
+            return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_EMPTY_MSG
 
-        if not cls.is_valid_ip_address(ip_clean):
-            return cls.build_admin_ip_list_html(), gr.update(choices=cls.get_admin_ip_remove_choices()), ADMIN_IP_BAD_FORMAT_MSG.format(ip_clean)
+        if not _DEVICE_ID_RE.fullmatch(dev_clean):
+            return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_BAD_ID_MSG.format(dev_clean)
 
-        local_defaults = {"127.0.0.1", "::1", "localhost", get_lan_ip()}
-        if ip_clean in local_defaults:
-            return cls.build_admin_ip_list_html(), gr.update(choices=cls.get_admin_ip_remove_choices()), ADMIN_IP_IS_LOCAL_MSG.format(ip_clean)
+        current = cls.load_admin_device_list()
+        if dev_clean in current:
+            return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_EXISTS_MSG.format(dev_clean)
 
-        current_list = cls.load_admin_ip_list()
-        if ip_clean in current_list:
-            return cls.build_admin_ip_list_html(), gr.update(choices=cls.get_admin_ip_remove_choices()), ADMIN_IP_EXISTS_MSG.format(ip_clean)
-
-        current_list.append(ip_clean)
-        cls.save_admin_ip_list(current_list)
-        logger.info("[Admin] Added '%s' to admin IP list", ip_clean)
-        rem_choices = cls.get_admin_ip_remove_choices()
-        return cls.build_admin_ip_list_html(), gr.update(choices=rem_choices, value=rem_choices[0] if rem_choices else ""), ADMIN_IP_ADDED_MSG.format(ip_clean)
+        current.append(dev_clean)
+        cls.save_admin_device_list(current)
+        logger.info("[Admin] Added device '%s' to admin device list", dev_clean)
+        rem_choices = cls.get_admin_device_remove_choices()
+        return cls.build_admin_device_list_html(), gr.update(choices=rem_choices, value=rem_choices[0]), ADMIN_DEV_ADDED_MSG.format(dev_clean)
 
     @classmethod
-    def on_remove_admin_ip(cls, target_ip: str, request: gr.Request = None):
-        if not cls.is_super_user(request):
-            return cls.build_admin_ip_list_html(), gr.update(), ADMIN_NO_PERM_MSG
+    def on_remove_admin_device(cls, target: str, device_id: str = None, request: gr.Request = None):
+        """從管理員名單移除裝置 ID。"""
+        if not cls.is_super_user(request, device_id):
+            return cls.build_admin_device_list_html(), gr.update(), ADMIN_NO_PERM_MSG
 
-        target = (target_ip or "").strip()
-        if not target or "無可移除" in target:  # 清單佔選的內部偵測標記（技術協定，非文案）
-            return cls.build_admin_ip_list_html(), gr.update(choices=cls.get_admin_ip_remove_choices()), ADMIN_IP_PICK_MSG
+        entry = (target or "").strip()
+        if not entry or "無可移除" in entry:  # 清單佔選的內部偵測標記（技術協定，非文案）
+            return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_PICK_MSG
 
-        current_list = cls.load_admin_ip_list()
-        if target not in current_list:
-            rem_choices = cls.get_admin_ip_remove_choices()
-            return cls.build_admin_ip_list_html(), gr.update(choices=rem_choices), ADMIN_IP_NOT_IN_LIST_MSG.format(target)
+        devices = cls.load_admin_device_list()
+        if entry not in devices:
+            return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_NOT_IN_LIST_MSG.format(entry)
 
-        current_list.remove(target)
-        cls.save_admin_ip_list(current_list)
-        logger.info("[Admin] Removed '%s' from admin IP list", target)
-        rem_choices = cls.get_admin_ip_remove_choices()
-        new_val = rem_choices[0] if rem_choices and "無可移除" not in rem_choices[0] else ""
-        return cls.build_admin_ip_list_html(), gr.update(choices=rem_choices, value=new_val), ADMIN_IP_REMOVED_MSG.format(target)
+        devices.remove(entry)
+        cls.save_admin_device_list(devices)
+        logger.info("[Admin] Removed device '%s' from admin device list", entry)
+        rem_choices = cls.get_admin_device_remove_choices()
+        new_val = rem_choices[0] if "無可移除" not in rem_choices[0] else ""
+        return cls.build_admin_device_list_html(), gr.update(choices=rem_choices, value=new_val), ADMIN_DEV_REMOVED_MSG.format(entry)
 
     # ── 後端啟動資源門檻設定（Spec 2026-11-01 任務 2）────────────────────────
     # RAM／GPU 使用率／VRAM 三項門檻，管理員在頁面直接調整；
@@ -295,8 +280,9 @@ class AdminManager:
         )
 
     @classmethod
-    def on_save_system_thresholds(cls, min_ram_gb, max_gpu_util, min_vram_gb, request: gr.Request = None) -> str:
-        if not cls.is_super_user(request):
+    def on_save_system_thresholds(cls, min_ram_gb, max_gpu_util, min_vram_gb,
+                                  device_id: str = None, request: gr.Request = None) -> str:
+        if not cls.is_super_user(request, device_id):
             return ADMIN_NO_PERM_THRESHOLDS_MSG
         ok, msg = set_system_thresholds(min_ram_gb, max_gpu_util, min_vram_gb)
         if not ok:
@@ -444,7 +430,7 @@ class AdminManager:
 
     @classmethod
     def apply_task_filter(cls, device_filter: str = ADMIN_FILTER_ALL_DEVICES, status_filter: str = ADMIN_FILTER_ALL_STATUS,
-                          current_task_id: str = None, request: gr.Request = None):
+                          current_task_id: str = None, device_id: str = None, request: gr.Request = None):
         """
         Filter-driven refresh of the「選取歷史任務」+「篩選裝置」dropdowns.
         Returns (task_dropdown_update, device_filter_update). MUST be gr.update(choices=…)
@@ -456,7 +442,7 @@ class AdminManager:
         - device choices are re-scanned on every apply so devices created after the
           page was built show up without a page reload (second output).
         """
-        if not cls.is_super_user(request):
+        if not cls.is_super_user(request, device_id):
             return gr.update(), gr.update()
         choices = cls.get_admin_tasks_dropdown_choices(device_filter, status_filter)
         ids = [c[1] for c in choices]
@@ -467,8 +453,8 @@ class AdminManager:
         return gr.update(choices=choices, value=new_value), gr.update(choices=dev_choices, value=dev_value)
 
     @classmethod
-    def on_toggle_server_status(cls, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_toggle_server_status(cls, device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return gr.update(), gr.update(), ADMIN_NO_PERM_LOCAL_MSG
         cur = get_server_status()
         new_status = SERVER_STATUS_UPDATING if cur == SERVER_STATUS_OK else SERVER_STATUS_OK
@@ -484,8 +470,8 @@ class AdminManager:
     # 讓管理員有一段反悔窗口可用「取消關機」(shutdown /a) 中止。super-user 門護。
 
     @classmethod
-    def on_shutdown_pc(cls, request: gr.Request = None) -> str:
-        if not cls.is_super_user(request):
+    def on_shutdown_pc(cls, device_id: str = None, request: gr.Request = None) -> str:
+        if not cls.is_super_user(request, device_id):
             return ADMIN_NO_PERM_SHUTDOWN_MSG
         delay = ADMIN_PC_SHUTDOWN_DELAY_S
         try:
@@ -499,8 +485,8 @@ class AdminManager:
         return ADMIN_SHUTDOWN_SCHEDULED_MSG.format(delay)
 
     @classmethod
-    def on_cancel_shutdown(cls, request: gr.Request = None) -> str:
-        if not cls.is_super_user(request):
+    def on_cancel_shutdown(cls, device_id: str = None, request: gr.Request = None) -> str:
+        if not cls.is_super_user(request, device_id):
             return ADMIN_NO_PERM_CANCEL_MSG
         try:
             result = subprocess.run(
@@ -516,15 +502,15 @@ class AdminManager:
         return ADMIN_CANCEL_OK_MSG
 
     @classmethod
-    def on_free_vram(cls, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_free_vram(cls, device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return ADMIN_NO_PERM_LOCAL_MSG
         ok, msg = free_comfyui_memory()
         return msg
 
     @classmethod
-    def on_restart_backend(cls, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_restart_backend(cls, device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return ADMIN_NO_PERM_LOCAL_MSG
         # SAFEGUARD: never kill the backend while generation jobs are queued/running —
         # it orphans the active worker and silently discards everyone's queued work.
@@ -537,8 +523,8 @@ class AdminManager:
         return msg
 
     @classmethod
-    def on_cancel_current_task(cls, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_cancel_current_task(cls, device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return cls.build_admin_queue_html(), ADMIN_NO_PERM_MSG
         q = get_comfyui_queue_status()
         running = q.get("running", [])
@@ -550,16 +536,16 @@ class AdminManager:
         return cls.build_admin_queue_html(), ADMIN_QUEUE_NO_TASK_MSG
 
     @classmethod
-    def on_clear_queue(cls, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_clear_queue(cls, device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return cls.build_admin_queue_html(), ADMIN_NO_PERM_MSG
         ok, msg = clear_comfyui_queue()
         time.sleep(0.5)
         return cls.build_admin_queue_html(), msg
 
     @classmethod
-    def on_select_admin_task(cls, selected_task_id: str, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_select_admin_task(cls, selected_task_id: str, device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return None, ADMIN_NO_PERM_MSG
         if not selected_task_id:
             return None, ADMIN_TASK_PICK_MSG
@@ -568,29 +554,18 @@ class AdminManager:
             return None, ADMIN_TASK_MISSING_MSG
 
         video_path = task.video_path if task.video_path and os.path.exists(task.video_path) else None
-        t_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(task.created_at))
         status_str = (ADMIN_STATUS_DONE_LABEL if task.status == "completed"
                       else ADMIN_STATUS_RUNNING_LABEL if task.status == "running"
                       else ADMIN_STATUS_QUEUED_LABEL if task.status == "queued"
                       else ADMIN_STATUS_FAILED_LABEL)
 
-        params = task.params or {}
-        w = params.get("width", "-")
-        h = params.get("height", "-")
-        seed = params.get("seed", "-")
-        duration = params.get("duration", "-")
-
-        info_md = ADMIN_TASK_DETAIL_MD.format(
-            task.task_id, task.device_id, task.task_type, status_str, task.message,
-            t_str, task.elapsed, w, h, seed, duration,
-            os.path.basename(task.video_path) if task.video_path else "無",
-            task.prompt,
-        )
-        return video_path, info_md
+        # 與歷史頁同一張詳細資料卡（多列任務代碼／所屬裝置；Spec 2026-11-23）
+        return video_path, build_task_detail_html(task, admin=True, status_text=status_str)
 
     @classmethod
-    def on_delete_admin_task(cls, selected_task_id: str, device_filter: str, status_filter: str, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_delete_admin_task(cls, selected_task_id: str, device_filter: str, status_filter: str,
+                             device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return gr.update(), None, ADMIN_NO_PERM_MSG, gr.update()
         if not selected_task_id:
             choices = cls.get_admin_tasks_dropdown_choices(device_filter, status_filter)
@@ -602,13 +577,14 @@ class AdminManager:
 
         dev_choices = cls.get_admin_device_filter_choices()
         if new_value:
-            new_video, new_info = cls.on_select_admin_task(new_value, request)
+            new_video, new_info = cls.on_select_admin_task(new_value, request=request)
             return gr.update(choices=choices, value=new_value), new_video, new_info, gr.update(choices=dev_choices)
         return gr.update(choices=choices, value=""), None, ADMIN_TASK_DELETED_MSG, gr.update(choices=dev_choices)
 
     @classmethod
-    def on_clean_failed_tasks(cls, device_filter: str, status_filter: str, request: gr.Request = None):
-        if not cls.is_super_user(request):
+    def on_clean_failed_tasks(cls, device_filter: str, status_filter: str,
+                              device_id: str = None, request: gr.Request = None):
+        if not cls.is_super_user(request, device_id):
             return gr.update(), None, ADMIN_NO_PERM_MSG, gr.update()
         count = task_manager.delete_failed_and_interrupted_tasks()
         choices = cls.get_admin_tasks_dropdown_choices(device_filter, status_filter)

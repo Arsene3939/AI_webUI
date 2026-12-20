@@ -35,6 +35,10 @@ def isolated_test_env(tmp_path, monkeypatch):
     monkeypatch.setattr(task_manager, "INPUTS_ARCHIVE_DIR", str(temp_inputs))
     monkeypatch.setattr(task_manager, "HISTORY_FILE", str(temp_history))
     monkeypatch.setattr(frame_extractor, "OUTPUT_DIR", str(temp_output))
+    # 管理員裝置名單檔路徑在 import 時就算好，不吃 OUTPUT_DIR 的 patch → 單獨隔離，
+    # 否則測試收尾的 save_admin_device_list([]) 會清掉真實授權
+    import core.admin_manager as admin_manager
+    monkeypatch.setattr(admin_manager, "ADMIN_DEVICES_FILE", str(temp_output / "admin_devices.json"))
 
     # Reset task manager in-memory tasks
     with task_manager.task_manager._lock:

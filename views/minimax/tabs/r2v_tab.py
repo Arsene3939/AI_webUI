@@ -76,8 +76,8 @@ def handle_r2v_generate(
     scheduler,
     current_session_task,
     device_id,
-    custom_w=None,
-    custom_h=None,
+    # 管理員模型下拉 x4：位置必須緊接 device_id，與生成事件 inputs 順序一一對應
+    # （曾夾著死參數 custom_w/custom_h 導致整體錯位、所選模型全被退回預設，Spec 2026-11-23 第六輪）
     unet_name=DEFAULT_UNET,
     clip_name=DEFAULT_CLIP,
     video_vae=DEFAULT_VIDEO_VAE,
@@ -138,7 +138,7 @@ def handle_r2v_generate(
 
     # 模型選擇把關（Spec 2026-11-02）：只有管理員的合法選擇會生效，其餘一律退回預設模型
     models = resolve_model_names(unet_name, clip_name, video_vae, audio_vae,
-                                 is_admin=AdminManager.is_super_user(request))
+                                 is_admin=AdminManager.is_super_user(request, device_id))
     if (models["unet"], models["clip"]) != (DEFAULT_UNET, DEFAULT_CLIP):
         logger.info("[R2V] Admin model override: unet=%s clip=%s vaes=%s/%s",
                     models["unet"], models["clip"], models["video_vae"], models["audio_vae"])
@@ -184,6 +184,11 @@ def handle_r2v_generate(
         "fps": MINIMAX_FIXED_FPS,
         "width": w,
         "height": h,
+        # 實際使用的模型（管理員覆寫或預設；歷史詳細資料「使用模型」段顯示，Spec 2026-11-23）
+        "unet": models["unet"],
+        "clip": models["clip"],
+        "video_vae": models["video_vae"],
+        "audio_vae": models["audio_vae"],
     }
 
     task = task_manager.create_task("R2V", prompt, saved_params, device_id=device_id)

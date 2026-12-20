@@ -166,7 +166,8 @@ class WebPageScaffold:
             # 5. Auto poll timers for backend status and active task polling
             self.backend_poll_timer = gr.Timer(value=0.5)
             self.task_poll_timer = gr.Timer(value=1.0)
-            self.toolbar_comp.register_events(timer=self.backend_poll_timer)
+            self.toolbar_comp.register_events(timer=self.backend_poll_timer,
+                                              device_id_state=self.device_id_state)
             self.header_comp.register_toggle_events()
         return self
 
@@ -217,8 +218,9 @@ class WebPageScaffold:
         """
         from components.header import build_header_html
 
-        def is_blocked(request) -> bool:
-            return get_server_status() == SERVER_STATUS_UPDATING and not AdminManager.is_super_user(request)
+        def is_blocked(request, device_id=None) -> bool:
+            # 迴環 IP 或裝置 ID 白名單任一命中都不擋（維護期間管理員照常操作）
+            return get_server_status() == SERVER_STATUS_UPDATING and not AdminManager.is_super_user(request, device_id)
 
         def record_ip(dev_id, request):
             client = getattr(request, "client", None)
@@ -229,7 +231,7 @@ class WebPageScaffold:
             def load_gate(device_id, request: gr.Request = None):
                 target = SessionContext.ensure_device_id(device_id)
                 record_ip(target, request)
-                blocked = is_blocked(request)
+                blocked = is_blocked(request, device_id)
                 header = build_header_html(device_id=target, title=self.header_title)
                 return (target, header, *(gr.update(visible=not blocked) for _ in gated))
 
@@ -242,7 +244,7 @@ class WebPageScaffold:
         else:
             def load_gate(device_id, request: gr.Request = None):
                 record_ip(device_id, request)
-                blocked = is_blocked(request)
+                blocked = is_blocked(request, device_id)
                 return tuple(gr.update(visible=not blocked) for _ in gated)
 
             self.blocks.load(
@@ -256,7 +258,7 @@ class WebPageScaffold:
         _last_blocked: dict = {}
 
         def tick_gate(device_id, request: gr.Request = None):
-            blocked = is_blocked(request)
+            blocked = is_blocked(request, device_id)
             if _last_blocked.get("state") == blocked:
                 return (gr.update(), *(gr.update() for _ in gated))
             _last_blocked["state"] = blocked

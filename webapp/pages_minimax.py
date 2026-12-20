@@ -75,9 +75,9 @@ class MiniMaxPage(WebPageScaffold):
             # Register events for the view (including its admin tab)
             self.minimax_view.register_events(self.session_ctx)
 
-            # Super User dynamic visibility on page load
-            def update_admin_tab_visibility(request: gr.Request):
-                is_admin = AdminManager.is_super_user(request)
+            # Super User dynamic visibility on page load（IP 或裝置 ID 白名單任一命中）
+            def update_admin_tab_visibility(device_id: str, request: gr.Request):
+                is_admin = AdminManager.is_super_user(request, device_id)
                 # NOTE: single output -> must return the update dict DIRECTLY.
                 # Wrapping it in a list hands the whole list to the Tab slot as a raw
                 # prediction, which trips gradio's "Tab not a valid output" guard.
@@ -85,6 +85,7 @@ class MiniMaxPage(WebPageScaffold):
 
             self.blocks.load(
                 update_admin_tab_visibility,
+                inputs=[self.device_id_state],
                 outputs=[self.minimax_view.admin_tab.tab],
             )
 
@@ -118,8 +119,8 @@ class MiniMaxPage(WebPageScaffold):
                 ("model_audio_vae", "vae", DEFAULT_AUDIO_VAE),
             ]
 
-            def refresh_model_access(request: gr.Request = None):
-                is_admin = AdminManager.is_super_user(request)
+            def refresh_model_access(device_id: str = None, request: gr.Request = None):
+                is_admin = AdminManager.is_super_user(request, device_id)
                 cards = [
                     self.minimax_view.i2v_tab.params_card,
                     self.minimax_view.t2v_tab.params_card,
@@ -144,6 +145,7 @@ class MiniMaxPage(WebPageScaffold):
 
             self.blocks.load(
                 refresh_model_access,
+                inputs=[self.device_id_state],
                 outputs=model_outputs,
                 api_name=False,
             )

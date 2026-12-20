@@ -40,14 +40,15 @@ class ComfyImagePage(WebPageScaffold):
                 own_header=True,
             )
 
-            # Super User 動態可見性：管理分頁 ＋ 生成頁的模型選擇摺疊區
-            def update_admin_visibility(request: gr.Request):
-                is_admin = AdminManager.is_super_user(request)
+            # Super User 動態可見性：管理分頁 ＋ 生成頁的模型選擇摺疊區（IP 或裝置 ID 任一命中）
+            def update_admin_visibility(device_id: str, request: gr.Request):
+                is_admin = AdminManager.is_super_user(request, device_id)
                 # 單一輸出 → 必須直接回 update dict（見 pages_upscaler 同款註解）
                 return [gr.update(visible=is_admin), gr.update(visible=is_admin)]
 
             self.blocks.load(
                 update_admin_visibility,
+                inputs=[self.device_id_state],
                 outputs=[
                     self.comfy_image_view.admin_tab.tab,
                     self.comfy_image_view.admin_models_accordion,

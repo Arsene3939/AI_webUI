@@ -8,19 +8,19 @@ from core.admin_manager import AdminManager
 from ui_text import (
     ADMIN_ACCESS_NOTE_MD,
     ADMIN_CANCEL_SHUTDOWN_BTN,
-    ADMIN_IPLIST_DESC_MD,
-    ADMIN_IP_ADD_BTN,
-    ADMIN_IP_ADD_LABEL,
-    ADMIN_IP_ADD_PLACEHOLDER,
-    ADMIN_IP_REMOVE_BTN,
-    ADMIN_IP_REMOVE_LABEL,
+    ADMIN_DEVICE_LIST_DESC_MD,
+    ADMIN_DEVICE_ADD_BTN,
+    ADMIN_DEVICE_ADD_LABEL,
+    ADMIN_DEVICE_ADD_PLACEHOLDER,
+    ADMIN_DEVICE_REMOVE_BTN,
+    ADMIN_DEVICE_REMOVE_LABEL,
     ADMIN_PAGE_HEADING_MD,
     ADMIN_POWER_DESC_MD,
     ADMIN_REFRESH_DEVICES_BTN,
     ADMIN_REFRESH_HW_BTN,
     ADMIN_SECTION_DEVICES_MD,
     ADMIN_SECTION_HW_MD,
-    ADMIN_SECTION_IPLIST_MD,
+    ADMIN_SECTION_DEVICE_LIST_MD,
     ADMIN_SECTION_POWER_MD,
     ADMIN_SECTION_STATUS_MD,
     ADMIN_SECTION_THRESHOLDS_MD,
@@ -42,7 +42,7 @@ class BaseAdminTab:
     - Server status toggle (Normal / Maintenance)
     - Hardware resource dashboard (RAM, GPU util, VRAM, Disk)
     - Connected devices overview
-    - Admin IP whitelist management (Add / Remove)
+    - Admin device-ID list management (Add / Remove)
     """
 
     def __init__(self, tab_title: str = ADMIN_TAB_TITLE_DEFAULT):
@@ -63,11 +63,11 @@ class BaseAdminTab:
         # sessions pay only a cheap IP check per tick.
         self.auto_refresh_timer: Optional[gr.Timer] = None
 
-        self.ip_list_html: Optional[gr.HTML] = None
-        self.new_ip_input: Optional[gr.Textbox] = None
-        self.add_ip_btn: Optional[gr.Button] = None
-        self.remove_ip_dropdown: Optional[gr.Dropdown] = None
-        self.remove_ip_btn: Optional[gr.Button] = None
+        self.device_list_html: Optional[gr.HTML] = None
+        self.new_device_input: Optional[gr.Textbox] = None
+        self.add_device_btn: Optional[gr.Button] = None
+        self.remove_device_dropdown: Optional[gr.Dropdown] = None
+        self.remove_device_btn: Optional[gr.Button] = None
 
         # Startup resource thresholds (Spec 2026-11-01 round 3 task 2)
         self.threshold_min_ram: Optional[gr.Slider] = None
@@ -131,26 +131,27 @@ class BaseAdminTab:
                 self.thresholds_save_btn = gr.Button(ADMIN_THRESHOLDS_SAVE_BTN, variant="primary", scale=2)
                 self.thresholds_status = gr.Markdown("")
 
-            # 6. Admin IP Whitelist Settings
-            gr.Markdown(ADMIN_SECTION_IPLIST_MD)
-            gr.Markdown(ADMIN_IPLIST_DESC_MD)
-            self.ip_list_html = gr.HTML(AdminManager.build_admin_ip_list_html())
+            # 6. Admin device-ID list（本機 IP 自動管理；其他裝置一律以裝置 ID 授權）
+            gr.Markdown(ADMIN_SECTION_DEVICE_LIST_MD)
+            gr.Markdown(ADMIN_DEVICE_LIST_DESC_MD)
+            self.device_list_html = gr.HTML(AdminManager.build_admin_device_list_html())
             with gr.Row():
-                self.new_ip_input = gr.Textbox(
-                    label=ADMIN_IP_ADD_LABEL,
-                    placeholder=ADMIN_IP_ADD_PLACEHOLDER,
+                self.new_device_input = gr.Textbox(
+                    label=ADMIN_DEVICE_ADD_LABEL,
+                    placeholder=ADMIN_DEVICE_ADD_PLACEHOLDER,
                     scale=7,
                 )
-                self.add_ip_btn = gr.Button(ADMIN_IP_ADD_BTN, variant="primary", scale=2)
+                self.add_device_btn = gr.Button(ADMIN_DEVICE_ADD_BTN, variant="primary", scale=2)
             with gr.Row():
-                self.remove_ip_dropdown = gr.Dropdown(
-                    choices=AdminManager.get_admin_ip_remove_choices(),
-                    value=AdminManager.get_admin_ip_remove_choices()[0] if AdminManager.get_admin_ip_remove_choices() else "",
-                    label=ADMIN_IP_REMOVE_LABEL,
+                _rem_choices = AdminManager.get_admin_device_remove_choices()
+                self.remove_device_dropdown = gr.Dropdown(
+                    choices=_rem_choices,
+                    value=_rem_choices[0] if _rem_choices else "",
+                    label=ADMIN_DEVICE_REMOVE_LABEL,
                     filterable=False,
                     scale=7,
                 )
-                self.remove_ip_btn = gr.Button(ADMIN_IP_REMOVE_BTN, variant="stop", scale=2)
+                self.remove_device_btn = gr.Button(ADMIN_DEVICE_REMOVE_BTN, variant="stop", scale=2)
 
             # 7. PC Power (Spec 2026-11-02 第 2 輪任務 1)
             gr.Markdown(ADMIN_SECTION_POWER_MD)
@@ -167,9 +168,12 @@ class BaseAdminTab:
         pass
 
     def register_events(self, session_ctx: Any) -> None:
-        """Registers events for universally shared controls and calls subclass hook."""
+        """Registers events for universally shared controls and calls subclass hook.
+        所有 super-user 門護同時帶 request（IP）與自己的 device_id_state（裝置 ID 白名單）。"""
+        device_state = session_ctx.device_id_state
         self.toggle_status_btn.click(
             AdminManager.on_toggle_server_status,
+            inputs=[device_state],
             outputs=[self.status_badge, self.toggle_status_btn, self.op_msg],
         )
         self.refresh_hw_btn.click(
@@ -184,8 +188,8 @@ class BaseAdminTab:
         # Auto-refresh: hardware dashboard + connected devices every 5 seconds
         # (psutil reads + in-memory scan: microseconds, zero impact on the GPU job).
         if self.auto_refresh_timer is not None:
-            def auto_admin_refresh(req: gr.Request = None):
-                if not AdminManager.is_super_user(req):
+            def auto_admin_refresh(device_id, req: gr.Request = None):
+                if not AdminManager.is_super_user(req, device_id):
                     return gr.update(), gr.update()
                 return (
                     AdminManager.build_admin_hw_dashboard_html(),
@@ -194,43 +198,46 @@ class BaseAdminTab:
 
             self.auto_refresh_timer.tick(
                 auto_admin_refresh,
+                inputs=[device_state],
                 outputs=[self.hw_dashboard_html, self.devices_html],
             )
 
-        def add_ip_and_clear(new_ip, req: gr.Request):
-            html, rem_upd, msg = AdminManager.on_add_admin_ip(new_ip, req)
+        def add_device_and_clear(new_device, device_id, req: gr.Request):
+            html, rem_upd, msg = AdminManager.on_add_admin_device(new_device, device_id, req)
             return html, rem_upd, msg, ""
 
-        self.add_ip_btn.click(
-            add_ip_and_clear,
-            inputs=[self.new_ip_input],
-            outputs=[self.ip_list_html, self.remove_ip_dropdown, self.op_msg, self.new_ip_input],
+        self.add_device_btn.click(
+            add_device_and_clear,
+            inputs=[self.new_device_input, device_state],
+            outputs=[self.device_list_html, self.remove_device_dropdown, self.op_msg, self.new_device_input],
         )
-        self.new_ip_input.submit(
-            add_ip_and_clear,
-            inputs=[self.new_ip_input],
-            outputs=[self.ip_list_html, self.remove_ip_dropdown, self.op_msg, self.new_ip_input],
+        self.new_device_input.submit(
+            add_device_and_clear,
+            inputs=[self.new_device_input, device_state],
+            outputs=[self.device_list_html, self.remove_device_dropdown, self.op_msg, self.new_device_input],
         )
-        self.remove_ip_btn.click(
-            AdminManager.on_remove_admin_ip,
-            inputs=[self.remove_ip_dropdown],
-            outputs=[self.ip_list_html, self.remove_ip_dropdown, self.op_msg],
+        self.remove_device_btn.click(
+            AdminManager.on_remove_admin_device,
+            inputs=[self.remove_device_dropdown, device_state],
+            outputs=[self.device_list_html, self.remove_device_dropdown, self.op_msg],
         )
 
         # Resource threshold save (Spec 2026-11-01 round 3 task 2)
         self.thresholds_save_btn.click(
             AdminManager.on_save_system_thresholds,
-            inputs=[self.threshold_min_ram, self.threshold_max_gpu, self.threshold_min_vram],
+            inputs=[self.threshold_min_ram, self.threshold_max_gpu, self.threshold_min_vram, device_state],
             outputs=[self.thresholds_status],
         )
 
         # PC power controls (Spec 2026-11-02 第 2 輪任務 1)：super-user 門護在 AdminManager 內
         self.shutdown_pc_btn.click(
             AdminManager.on_shutdown_pc,
+            inputs=[device_state],
             outputs=[self.pc_power_status],
         )
         self.cancel_shutdown_btn.click(
             AdminManager.on_cancel_shutdown,
+            inputs=[device_state],
             outputs=[self.pc_power_status],
         )
 

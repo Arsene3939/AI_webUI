@@ -91,7 +91,7 @@ class TestToolbarStopBackendGuard:
 class TestAdminRestartBackendGuard:
     @pytest.fixture
     def patched_admin(self, monkeypatch):
-        monkeypatch.setattr(AdminManager, "is_super_user", lambda request=None: True)
+        monkeypatch.setattr(AdminManager, "is_super_user", lambda request=None, device_id=None: True)
         monkeypatch.setattr(admin_module.time, "sleep", lambda s: None)
         stop_calls, start_calls = [], []
         monkeypatch.setattr(admin_module, "stop_comfyui_backend", lambda url=None: stop_calls.append(url))
@@ -118,7 +118,7 @@ class TestAdminRestartBackendGuard:
         assert "後端模型已啟動" in msg
 
     def test_restart_guard_runs_after_permission_check(self, monkeypatch):
-        monkeypatch.setattr(AdminManager, "is_super_user", lambda request=None: False)
+        monkeypatch.setattr(AdminManager, "is_super_user", lambda request=None, device_id=None: False)
         monkeypatch.setattr(task_manager, "get_active_task_count", lambda: pytest.fail("guard ran before auth"), raising=False)
         msg = AdminManager.on_restart_backend()
         assert "權限不足" in msg
@@ -141,7 +141,7 @@ class TestAdminForceStopBackend:
         )
         monkeypatch.setattr(
             AdminManager, "is_super_user",
-            lambda request=None: (getattr(getattr(request, "client", None), "host", "") == "127.0.0.1"),
+            lambda request=None, device_id=None: (getattr(getattr(request, "client", None), "host", "") == "127.0.0.1"),
         )
         component = ComfyToolbarComponent()
         component.stop_calls = recorder

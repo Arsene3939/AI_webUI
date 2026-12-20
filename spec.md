@@ -21,257 +21,192 @@
 
 # 接下來要執行的任務與詳細規劃：
 
-## 新增兩個側欄大分頁(與minimax, scaler,strata並列) 與其功能實作
+## 1. 各種歷史頁面要顯示詳細內容：除了現在已有的以外、還要加上該次生成的所有參數。
 
-### 1. comfy生圖
-- (直接參考"F:\program_file\Comfy-Desktop\ComfyUI-Installs\ComfyUI(1)\ComfyUI\user\default\workflows\image_anima_base_v1.json"實作UI)
-### 2. comfy-mss音訊分離
-- 參考https://github.com/pymss-project/comfy-mss 這個repo的工作流來實作UI
-- 把這個工作流安裝到"F:\program_file\Comfy-Desktop\ComfyUI-Installs\ComfyUI(1)\ComfyUI\user\default\workflows裡
-- 因為可能要使用ensemble模式，會需要下載多個模型，目前mss沒有下載好的對應模型，你可以先把需要的模型載下來。我會用到可能需要的模型有
-  1. mel-band-roformer-deux
-  2. BS-Roformer-HyperACE_v2_voc
-  3. BS PolarFormer
+### 現況
+- 各頁歷史分頁共用 `components/history_gallery.py`；`on_select_history_item` 只顯示
+  任務類型／時間／耗時／單檔檔名／提示詞（失敗單再多狀態與步數），完全沒列 `task.params`。
+- 管理頁任務詳細（`AdminManager.on_select_admin_task` + `ADMIN_TASK_DETAIL_MD`）只硬塞
+  寬/高/種子/長度四個參數，其他模組（comfy_mss／upscaler…）的參數一律看不到。
+- 多輸出任務（comfy_mss 人聲＋伴奏兩軌）只列第 0 軌檔名。
+
+### 規畫
+1. `ui_text/upscaler.py`（歷史共用文案區）：
+   - 新增 `TASK_PARAM_LABELS`：參數鍵 → 中文標籤對照表，涵蓋 minimax（含 first_frame/last_frame/duration/steps…）、upscaler、comfy_image、comfy_mss、strata 各模組 `task.params` 的鍵。
+   - 新增 `TASK_PARAM_BOOL_YES`／`TASK_PARAM_BOOL_NO`、`TASK_PARAM_EMPTY`（空值佔位）、`TASK_HISTORY_PARAMS_LABEL`。
+   - `TASK_HISTORY_INFO_DONE`／`TASK_HISTORY_INFO_FAILED` 模板各加「* **生成參數**：＋參數清單」段落；DONE 的「檔案名稱」改「產出檔案」，多檔（`output_paths` ≥2，如 MSS 兩軌）全部列出。
+2. `components/history_gallery.py`：
+   - 新增 `format_params_markdown(params, indent)`：逐條列出 `task.params` 全部鍵值；已另顯示的 `prompt`／`positive` 跳過；bool → 是/否；清單以「、」串；檔案路徑鍵（audio/video/first_frame/last_frame）只顯示檔名；超長值截斷；未知鍵底線轉空格；空參數顯示佔位。
+   - `on_select_history_item` 完成／失敗兩條路徑都附加參數段落；完成單輸出檔名清單。
+3. 管理頁同步：`ADMIN_TASK_DETAIL_MD` 移除硬塞四項、改放完整參數清單，`on_select_admin_task` 共用同一 `format_params_markdown`。
+4. 測試：新增標籤映射／值格式化／歷史與管理詳細含參數段落的斷言；修正受模板改動影響的既有測試。
+
+## 2. 管理員頁面除了本機用127.0.0.1 IP可以直接判斷之外，手動加入時改用device ID。
+
+### 現況
+- `outputs/admin_ips.json`＝IP 清單；`is_super_user(request)` 依 `gr.Request.client.host`：迴環自動管理、比對 LAN、比對白名單 IP。
+- 管理頁 UI 只有「新增管理員 IP」輸入框＋移除下拉；裝置 ID（`gr.BrowserState`，瀏覽器產生）只顯示在「目前連線裝置」表格，無法直接授權。
+
+### 規畫
+1. 儲存升級：`admin_ips.json` 改 `{"ips": [...], "devices": [...]}`；舊純清單格式讀取時自動視為 ips（向後相容，不需手動遷移）。
+2. `core/admin_manager.py`：
+   - `load_admin_device_list()`／`save_admin_device_list()`（各自保留另一鍵）；
+   - `is_super_user(request, device_id=None)`：①迴環 IP→管理（不變）②LAN/白名單 IP（不變）③新增：device_id 命中 devices 白名單→管理（不依賴 request）；
+   - `check_super_user_visibility(request, device_id=None)`；
+   - 新增 `on_add_admin_device`／`on_remove_admin_entry`（移除下拉同時列裝置 ID 與殘留舊 IP）；chips 面板區分「本機／裝置／舊 IP」。
+3. UI（`BaseAdminTab`）：新增區改為「新增管理員裝置 ID」文字框（可貼「目前連線裝置」表格裡的 ID）＋加入鈕；移除列改名「移除授權」。
+4. 接線：所有門護點補 `session_ctx.device_id_state` 輸入並轉傳 `is_super_user`：base／comfy／strata／minimax admin tab 全部操作與自動刷新、各頁 admin tab 可見性 load（pages_*.py）、shell 維護門（load/tick 已有 device_id 輸入，轉傳即可）、工具列後端啟停、minimax 三生成 tab 與 comfy_image 的 admin 模型區、strata 設定儲存。
+5. 信任模型：裝置 ID 存在瀏覽器 localStorage（BrowserState），與現有裝置徽章／任務歸屬同一信任層級（內網情境，與 IP 白名單同級）。
+6. 測試：舊清單讀取相容、裝置命中／未命中、add/remove 裝置流程、`is_super_user(request)` 舊行為不變；`test_admin_tabs.py` 的 add/remove IP 流程測試改裝置語意。
 
 ---
 
-## 本輪施工規畫（2026-11-21）— 兩個新側欄大分頁
+# 第四輪施工完成紀錄（2026-11-23）
 
-### 使用者已定案（2026-11-21 本輪）
-- BS PolarFormer：不在 pymss 模型目錄（目錄共 326 筆，無 polarformer 條目），改以 comfy-mss「自訂模型」安裝：
-  HuggingFace 配對 `hunterhogan/bs_polarformer`（model_bs_polarformer_float16.ckpt）
-  ＋ `bgkb/bs_polarformer`（model_bs_polarformer_float16.yaml，內含 `use_pope: true`、`instruments: [vocals, other]`）
-- comfy-mss 節點＋pymss：**兩個 ComfyUI 實例都裝**（WebUI 執行例 `ComfyUI-Installs\ComfyUI\ComfyUI` 為必須；`ComfyUI (1)` 桌機例也裝，開工作流才不紅節點）
-- 生圖頁 turbo 開關與 LoRA 下拉**保留**，本輪**不下載** anima-turbo-lora-v0.2（Civitai 上架，官方 circlestone-labs/Anima HF 無 lora 檔）；下拉照掃 F:\Comfy_models\loras 現況
+## 任務 1：歷史頁面顯示該次生成的所有參數 — ✅ 完成
+- 新增 `core/task_display.py`：`format_params_markdown()`／`format_output_names()` 共用格式化。
+  放 core 底層是必要的：`core.admin_manager → components` 套件 `__init__` 會拉回
+  `comfy_toolbar → admin_manager` 形成循環 import（試過直接放 history_gallery 即爆炸）。
+- `ui_text/upscaler.py`：新增 `TASK_PARAM_LABELS`（40+ 鍵的中文對照，涵蓋五模組）、
+  `TASK_HISTORY_PARAMS_LABEL`、`TASK_PARAM_BOOL_YES/NO`、`TASK_PARAM_EMPTY`、
+  `TASK_OUTPUT_NAMES_JOINER`；`TASK_HISTORY_INFO_DONE/FAILED` 模板加參數段落，
+  DONE 的「檔案名稱」改「產出檔案」（多檔全部列出）。
+- `ui_text/admin.py`：`ADMIN_TASK_DETAIL_MD` 拿掉硬塞的解析度／種子／影片長度，
+  改完整參數清單＋產出檔案清單（佔位 {7}{8}{9}）。
+- `components/history_gallery.py`：完成／失敗兩條路徑都附加參數清單與多輸出檔案清單；
+  舊 import 路徑（`from components.history_gallery import format_params_markdown`）維持可用。
+- 格式化規則：`prompt`/`positive` 不重複列；bool→是/否；清單頓號串；上傳檔路徑鍵
+  （audio/video/first_frame/last_frame/ref_*）只顯示檔名；值含反引號替換成單引號；
+  超過 120 字元截斷；未知鍵底線轉空格；空值→「—」。
 
-### 環境查證結論（連網 2026-11-21）
-- comfy-mss 節點 class_type（nodes.py NODE_CLASS_MAPPINGS 核對過）：`pymss_load_audio`、`pymss_mss_params`、
-  `pymss_mss_separate`、`pymss_custom_mss_separate`、`pymss_audio_ensemble`、`pymss_save_audio`（+ List／VR 變體，本輪用不到）
-- pymss 已上 PyPI：**2.4.0**（內含 pymss-core 0.1.16 > 需求 0.1.9）；comfy-mss README 那句
-  「尚未發佈、需本地 sibling checkout」過期，直接 `pip install pymss` 即可，不需 clone pymss/pymss-core。
-  相依只有 av、librosa、numpy、pyyaml、torch>=2.4（venv 現行 torch 2.12.1+cu130 滿足，不會被動）、tqdm
-- pymss 目錄內對應檔名：`becruily_deux.ckpt`（435MB，人聲+伴奏雙 stem）、`bs_roformer_voc_hyperacev2.ckpt`（289MB，人聲）
-- 模型根目錄：comfy-mss 用 ComfyUI 模型資料夾鍵 `pymss`（預設 ComfyUI/models/pymss，可經 extra_model_paths.yaml
-  的 `pymss:` 鍵改到共享碟）；自訂模型放 `<pymss根>/custom/<模型名>/{weights.ckpt,config.yaml}`
+## 任務 2：管理員手動授權改用裝置 ID — ✅ 完成
+- `outputs/admin_ips.json` 升級為 `{"ips": [...], "devices": [...]}`；舊純清單格式
+  讀取自動視為 ips；存任一清單都保留另一鍵（既有檔案已由執行中的測試完成格式轉換）。
+  ⚠️ 注意：`test_app_state`／`test_admin_tabs` 沿襲舊測試行為，結尾會清空白名單檔——
+  若曾在真實 outputs 裡手動存過授權 IP，跑完測試會被清掉（本輪測試已改用 tmp 隔離新測試）。
+- `core/admin_manager.py`：`is_super_user(request, device_id=None)`——裝置 ID 命中白名單
+  直接是管理員（不依賴 IP）；127.0.0.1/::1 迴環自動管理與舊 IP 白名單比對完全不變；
+  新增 `load/save_admin_device_list`、`on_add_admin_device`（正則驗證裝置 ID 格式）、
+  `on_remove_admin_entry`（先查裝置再查舊 IP）、`get_admin_remove_choices`（裝置在前、
+  殘留 IP 在後）；`build_admin_ip_list_html` chips 區分 💻 裝置／綠 IP。
+- `BaseAdminTab` UI：「新增管理員 IP」→「新增管理員裝置 ID」（提示文字導引到
+  「目前連線裝置」表格複製 ID）；移除列改「移除授權」；chips 面板同時顯示兩種授權。
+- 門護接線全部帶 `session_ctx.device_id_state`：base／comfy／strata admin tab 全部操作
+  （狀態切換、門檻儲存、關機／取消、釋放顯存、後端重啟、佇列操作、自動刷新 heartbeat）、
+  minimax 管理分頁任務詳細四操作、六個 pages_*.py 的 admin tab／模型區可見性 load、
+  shell 維護門（load/tick）、工具列 🛑 停後端（FORCE-stop 路徑）、
+  minimax T2V/I2V/R2V 與 comfy_image 的 admin 模型選擇把關、strata 連線設定儲存。
+- 方法簽名一律 `(..., device_id=None, request=gr.Request)`；舊呼叫端（含 app.py 別名）
+  以 request 關鍵字仍完全相容。
 
-### 後端環境建置（施工順序 0，先跑，模型下載放背景）
-1. 兩個 venv 各跑 `pip install pymss`（執行例 venv＋(1) venv）
-2. 兩個實例的 custom_nodes 各 `git clone https://github.com/pymss-project/comfy-mss`
-3. 執行例 `extra_model_paths.yaml` 增組：
-   ```
-   comfy-mss:
-       base_path: F:/Comfy_models/
-       pymss: pymss/
-   ```
-   （新增 F:/Comfy_models/pymss/ 資料夾；(1) 沒有 extra_model_paths.yaml，本輪不補——(1) 只用来開工作流，不提交任務）
-4. 模型下載到 F:/Comfy_models/pymss/（pymss 內建下載器，source=huggingface，失敗降 modelscope）：
-   - vocal/vocal_instrumental_dual/becruily_deux.ckpt ＋ .yaml
-   - vocal/vocal_extraction/bs_roformer_voc_hyperacev2.ckpt ＋ .yaml
-   - custom/bs_polarformer/ ← HF 兩檔（ckpt＋yaml）
-5. ComfyUI 需重啟才會載入新節點（目前後端離線中，無人被打斷）
+## 驗證
+- 全量 pytest：**349 passed**（新增 `tests/test_history_params.py` 10 項、
+  `TestAdminDeviceWhitelist` 4 項；更新 test_app_state／test_admin_tabs／test_backend_stop_guard）。
+- e2e 四套件全過：minimax／comfy_image／comfy_mss 一次綠；upscaler 首跑 Step 6.5
+  偶發失敗（跨模組串行时序競態，訊息空）、重跑兩次皆綠（9 steps，串行間隔 +0.25s），
+  判定為環境競態非本輪改動問題；outputs/ 無 e2e 殘留。
+- 未更動 ComfyUI 後端；`.server_status` 已恢復 OK。未 commit。
+---
 
-### 新頁 A：/comfy_image — 🎨 圖片生成（Anima Base v1.0）
-直接參考 `image_anima_base_v1.json` 的群節點「Text to Image (Anima Base v1.0)」，
-前端送**純 API graph**（群節點內部的 ComfySwitchNode／Primitive／ResolutionSelector 全部由
-Python 端評算，尺寸改用既有 `config.calculate_dimensions`，multiple=16）：
-- 拓撲（subgraph links 已逐條核對）：
-  UNETLoader → (turbo 時插 LoraLoaderModelOnly strength=1) → KSampler
-  （sampler=euler、scheduler=simple、denoise=1；turbo: steps=8/cfg=1，一般: steps=30/cfg=4）
-  CLIPLoader(type=stable_diffusion) → CLIPTextEncode×2；VAELoader → VAEDecode；EmptyLatentImage
-  → SaveImage(filename_prefix=image/Anima)
-- UI 參數：正向／負向提示詞、長寬比＋品質等級 1~10（MP）、種子、turbo 開關＋LoRA 下拉、
-  unet／clip／vae 下拉（非管理員一律固定預設值、管理員可選，同 resolve_model_names 把關模式）
-- 預設模型：anima-base-v1.0.safetensors／qwen_3_06b_base.safetensors／qwen_image_vae.safetensors
-- `list_comfy_models` 增 `lora` 型別（掃 loras/）
-- 頁面結構完全比照 /upscaler：WebPageScaffold 子頁 + view（ComfyUIBaseView）+ workflow_builder
-  + ComfyUIAdminTab + 歷史分頁（圖片預覽）
-- 任務：task_type=`ANIMA`、module=`comfy_image`；完成輸出＝.png
+# 第五輪修正規畫（2026-11-23，使用者回饋）
 
-### 新頁 B：/comfy_mss — 🎵 音訊分離（comfy-mss）
-- API graph 拓撲：`pymss_load_audio` →〔可選 `pymss_mss_params`〕→ 1~3 個分離節點
-  →（選 ≥2 模型時）`pymss_audio_ensemble` → `pymss_save_audio`（filename 直接給字串常數，不需 StringConcatenate）
-- `pymss_mss_separate`：required=audio／model_name／device／download_missing／source；
-  optional=params／device_ids／debug。**輸出固定 16 槽**：stem_i(Audio)=槽 2(i-1)、stem_i(String)=槽 2(i-1)+1，
-  stem 順序＝模型 YAML `training.instruments`；目標 stem 取「vocal」字首者，比對不到退回槽 0
-- `pymss_custom_mss_separate`：required=audio／model_name／model_type／device；PolarFormer 對
-  model_type="bs_roformer"（README：PolarFormer 走 bs_roformer 架構，use_pope 在 YAML 裡）
-- `pymss_audio_ensemble`：input_count="2".."10"、ensemble_type=avg_wave/median_wave/min_wave/max_wave/avg_fft/…、
-  audio_1..10、weight_1..10
-- `pymss_save_audio`：output_format=wav/flac/mp3、sample_rate=32000/44100/48000、
-  wav_bit_depth=PCM_16/PCM_24/FLOAT（flac/mp3 同理）；完成時 history `outputs[nid].saved_paths`
-  ＝**本機絕對路徑**清單（ComfyUI 與 WebUI 同機）→ 直接本機複製進 outputs/（路徑不存在才退回 /view）
-- UI：上傳音訊、模型**多選**（清單＝掃 F:/Comfy_models/pymss：目錄模型看 relpath 兩檔齊不齊、
-  custom/* 看 ckpt+yaml 配對；只列就緒的）、選 1 模型＝單模型分離（可選輸出 stem）、
-  選 ≥2 模型＝ensemble（演算法＋逐模型權重，固定輸出人聲 stem）、輸出格式／取樣率、
-  進階摺疊（batch_size／overlap_size／chunk_size／tta／normalize／standardize，預設 Default）
-- 任務：task_type=`MSS`、module=`comfy_mss`；輸出 .wav/.flac/.mp3
-- 另產一份 UI 格式參考工作流進 (1) 的 workflows：`audio_mss_ensemble_v1.json`（三模型＋avg_wave ensemble）
+## A. 管理員名單只認裝置 ID（不相容舊格式）
+- 授權來源只剩兩種：①本機驗證 IP（127.0.0.1/::1 迴環＋本機自己的網卡 IP，即面板「固定本機權限」那兩格）
+  ②手動加入的裝置 ID。手動 IP 白名單整個移除（`load/save_admin_ip_list`、IP chips、IP 移除路徑全刪）。
+- 儲存改 `outputs/admin_devices.json`（純裝置 ID 清單）；舊 `admin_ips.json` 不讀不轉（現檔為空，刪除）。
+- 文案全改裝置 ID：「手動授權的管理員裝置 ID：」「選取欲移除的管理員裝置 ID」「🗑️ 移除此裝置 ID」
+  「目前尚未加入其他管理員裝置 ID」等；常數由 `ADMIN_IP_*`／`ADMIN_ENTRY_*` 改名 `ADMIN_DEVICE_*`。
 
-### 共用層修改
-- `task_manager/models.py`：Task 增 MODULE_COMFY_IMAGE／MODULE_COMFY_MSS，derive_module 配對 ANIMA／MSS
-- `task_manager/comfy_progress.py`、`task_manager/server_sync.py`：完成偵測擴充認
-  `images`（.png/.jpg/.jpeg/.webp）、`audios`、`saved_paths`（本機絕對路徑→複製）；
-  `video_path` 欄位沿用，存任一種媒體檔
-- `components/history_gallery.py`：HistoryGalleryComponent 增 `output_kind`（"video"|"image"|"audio"）
-  切換預覽元件；`get_history_dropdown_choices` 等既有函式不動
-- 路由／導覽：`webapp/server.py` PAGES、`webapp/shell.py` TAB_SEGMENTS、
-  `components/dashboard_sidebar.py` MODULE_NAV_ITEMS＋MODULE_CHOICES、ROOT_HTML 路徑白名單、
-  app.py 與 run.bat 的 Pages 顯示文字
-- ui_text：新增 `ui_text/comfy_image.py`、`ui_text/comfy_mss.py`；chrome.py 增兩頁的 NAV／HEADER／PAGE_TITLE；
-  `tests/test_ui_text.py` MIGRATED_FILES 登記所有新 UI 來源檔
+## B. 歷史詳細資料：渲染壞掉／缺模型名稱／手機排版
+- 根因：`gr.Markdown` 會 `inspect.cleandoc` 去共同縮排；上輪插入的參數段落縮排疊了兩層，
+  去縮排後仍有 ≥4 空白 → 被當「縮排程式碼區塊」顯示成原始 Markdown 字。
+- 改法：詳細面板改 `gr.HTML` 卡片（`core/task_display.build_task_detail_html`，所有值 html.escape）：
+  基本資訊 → 🧠 使用模型 → ⚙️ 生成參數 → 📁 產出檔案 → 📝 提示詞（＋負向提示詞）。
+  標籤/值用 CSS grid，≤640px 自動改單欄堆疊；長檔名/模型名 `overflow-wrap:anywhere`；
+  提示詞 `white-space: pre-wrap` 不再橫向捲動。顏色走 gradio CSS 變數（深淺色主題皆可讀）。
+- 模型名稱：從 params 抽 unet/clip/vae/video_vae/audio_vae/lora/model/models 獨立成「使用模型」段；
+  MSS 顯示名轉易讀（`檔名 [分類]`）。minimax T2V/I2V/R2V 之前沒存模型 → `saved_params` 補存實際使用的
+  unet/clip/video_vae/audio_vae；舊紀錄無此資訊 → 顯示「此紀錄未保存模型資訊」（不臆測）。
+- 管理頁任務詳細共用同一卡片。
+- 歷史頁按鈕列（刷新／下拉／刪除）手機寬度下改為下拉獨占一行、兩按鈕並排。
+- 驗證：獨立 harness（只 import 純格式化模組、唯讀讀任務檔）於桌面與 390px 寬截圖比對。
 
-### 驗證順序（協議）
-0. 施工期間 `.server_status`＝UPDATING，跑 e2e 前恢復 OK
-1. pytest 全綠（venv python：F:/program_file/Comfy-Desktop/ComfyUI-Installs/ComfyUI/ComfyUI/.venv）
-2. minimax e2e → upscaler e2e（mock 後端，零殘留）
-3. 新增測試：test_anima_workflow_builder／test_mss_workflow_builder／test_comfy_model_scan／
-   test_comfy_image_page／test_comfy_mss_page（路由測試隨 PAGES 自動覆蓋新頁）；
-   新 e2e：comfy_image_test_e2e（history 回 images）、comfy_mss_test_e2e（history 回 saved_paths）
-4. 全綠後在本檔末尾補「施工完成紀錄」
+## 第五輪施工完成紀錄（2026-11-23）
+**A. 管理員只認裝置 ID — ✅**
+- `core/admin_manager.py`：手動 IP 白名單整段刪除（`load/save_admin_ip_list`、`is_valid_ip_address`、IP 比對與 IP chips）；
+  授權＝本機驗證 IP（迴環＋本機網卡）或 `outputs/admin_devices.json` 裡的裝置 ID。
+  API 改名：`build_admin_device_list_html`／`get_admin_device_remove_choices`／`on_remove_admin_device`。
+- 文案（`ui_text/admin.py`）全改裝置 ID：「🛡️ 管理員裝置名單」「手動授權的管理員裝置 ID：」
+  「選取欲移除的管理員裝置 ID」「🗑️ 移除此裝置 ID」「目前尚未加入其他管理員裝置 ID」等。
+- 舊 `admin_ips.json` 不讀不轉、已刪除；其中使用者剛加入的 `dev_71c8f5` 一次性搬到 `admin_devices.json`（保留授權）。
+- 測試隔離修正：`ADMIN_DEVICES_FILE` 是 import 時算好的路徑，conftest 的 OUTPUT_DIR patch 管不到 →
+  conftest 另行 patch，避免測試收尾清空真實名單（已確認跑完全套後真實檔案仍為 `["dev_71c8f5"]`）。
 
-## 本輪施工完成紀錄（2026-11-21）— 兩個新側欄大分頁
+**B. 歷史詳細資料 — ✅**
+- 根因確認：`gr.Markdown.postprocess` 會 `inspect.cleandoc`，動態插入段落縮排疊兩層 → 被當縮排程式碼區塊。
+- `core/task_display.build_task_detail_html`：HTML 卡片（全值 html.escape）——基本資訊／🧠 使用模型／⚙️ 生成參數／
+  📁 產出檔案／📝 提示詞／🚫 負向提示詞；歷史頁與管理頁共用（管理頁多任務代碼、所屬裝置）。面板元件改 `gr.HTML`。
+- 使用模型：unet/clip/vae/video_vae/audio_vae/lora/model/models 獨立成段，MSS 顯示名轉「檔名 [分類]」；
+  minimax T2V/I2V/R2V 起 `saved_params` 存實際使用模型；舊紀錄顯示「此紀錄未保存模型資訊」。
+- 耗時改「X分Y秒」；CSS（`components/styles.py` .task-detail）走主題變數、長字串強制換行、提示詞 pre-wrap 限高捲動；
+  ≤640px：標籤欄收窄的雙欄、歷史按鈕列改「下拉獨占一行＋兩鈕並排」（gradio 把下拉包在 div.form，用 `:has()` 命中）。
+- 視覺驗證：獨立 harness（唯讀真實紀錄）桌面＋390px iframe 截圖逐段確認；正式頁 hot-reload 後管理名單區塊截圖確認。
 
-### 完成項目
-- **新頁 A `/comfy_image`（🎨 Anima 圖片生成）**：`views/comfy_image/`（view／workflow_builder／admin_tab）＋ `webapp/pages_comfy_image.py`。
-  API graph 逐條對照 `image_anima_base_v1.json` 群節點拓撲（保留原節點 id 78/83/71/72/74/77/75/76/73/46）；
-  turbo＝插 LoraLoaderModelOnly（strength 1.0）＋steps 8/cfg 1.0，非 turbo＝30/4.0，euler/simple/denoise 1.0 固定；
-  尺寸走 `calculate_dimensions(multiple=16)`。task_type=`ANIMA`、module=`comfy_image`。
-- **新頁 B `/comfy_mss`（🎵 音訊分離）**：`views/comfy_mss/`（view／workflow_builder／admin_tab）＋ `webapp/pages_comfy_mss.py`。
-  單模型（可選輸出音軌，預設人聲軌）與 ≥2 模型集成（各取人聲軌→`pymss_audio_ensemble`，前 3 個可調權重）；
-  stem 槽位＝`2×(i-1)`（對上 separate 節點固定 16 槽協定）。task_type=`MSS`、module=`comfy_mss`。
-- **共用層**：`Task` 新增兩 module＋`derive_module`；`extract_completed_output()`（view 下載／本機 saved_paths 複製兩種完成路徑）；
-  `comfy_client.save_local_output()`；`comfy_progress`／`server_sync` 完成偵測扩 images/audios/saved_paths；
-  `history_gallery` 支援 image/audio 預覽元件（gr.Image/gr.Audio, filepath）與 `missing_msg`；
-  `ui_text/comfy_image.py`＋`comfy_mss.py`（已加入 `test_ui_text.MIGRATED_FILES`）；
-  路由（`server.PAGES`、根頁白名單、`shell.TAB_SEGMENTS`）、側欄五個連結、app.py/run.bat 印字全部同步為五頁。
-- **後端環境**（本輪已驗證）：pymss 2.4.0（PyPI）裝進兩個 venv；comfy-mss git clone 進兩個 ComfyUI 的 custom_nodes；
-  runtime `extra_model_paths.yaml` 加 `pymss: pymss/`；`F:/Comfy_models/pymss/` 三模型齊備
-  （becruily_deux 435MB、bs_roformer_voc_hyperacev2 289MB、custom/bs_polarformer ckpt+yaml 102MB），
-  `config.list_pymss_models()` 實際掃到三筆（stems／model_type 正確：PolarFormer→custom/bs_roformer）。
-- **參考工作流**：`Comfy-Desktop/ComfyUI-Installs/ComfyUI (1)/ComfyUI/user/default/workflows/audio_mss_ensemble_v1.json`
-  （UI 格式；load→deux/HyperACEv2(custom 三節點)→ensemble(3, avg_wave)→save；链接槽位已腳本驗證一致）。
-- **順手修掉的既有 bug**：upscaler 停止按鈕 `build_progress_html(msg, 0.0)` 多帶一個參數（函式只收 1 個）。
+**驗證**：pytest **352 passed**；e2e 四套件（minimax／upscaler／comfy_image／comfy_mss）全綠、無殘留；
+`.server_status` 已恢復 OK；未 commit。
 
-### Gradio 6.30 相容性調整
-- `show_copy_button`（Textbox）與 `show_download_button`（Audio）在 gradio 6 已移除 → 新頁不用。
-- 音軌下拉 `stem_select` 改 `allow_custom_value=True`：選項由勾選聯動灌入，API 直接提交時才不會被
-  preprocess 擋下；handler 會拿模型 YAML 的 instruments 實際驗證，髒值退回人聲軌。
+---
 
-### 驗證結果（全綠）
-- pytest：**308 passed**（venv python；新增 test_anima_workflow_builder／test_mss_workflow_builder／
-  test_comfy_model_scan／test_comfy_image_page／test_comfy_mss_page 共 48 案；
-  既有 test_admin_tabs 側欄案與 test_webapp_routing 標題案改為五頁斷言）。
-- e2e 四套全過、零殘留（outputs/ 與 task_history.json 均無 e2e 任務與媒體檔殘留）：
-  comfy_image_test_e2e（含 turbo 提交；mock 後端驗證 graph 節點＋圖片 /view 下載）、
-  comfy_mss_test_e2e（單模型選 Vocals 軌＋雙模型集成；saved_paths→save_local_output 落地複製、RIFF 驗證、
-  三預設模型就緒檢查）、upscaler_test_e2e、minimax_test_e2e。
-- `.server_status` 已恢復 **OK**。
+# 第六輪修正（2026-11-23，使用者回報：管理員選的 minimax 模型沒套用）
+- 根因：T2V/I2V/R2V 生成事件 inputs 依序傳 17 個值（…session_task, device_id, unet, clip, video_vae, audio_vae），
+  但 handler 簽名在 device_id 之後還有兩個沒人用的舊參數 `custom_w, custom_h` → 位置參數整體錯位：
+  UNet→custom_w、CLIP→custom_h、影片VAE→unet_name、音訊VAE→clip_name。resolve_model_names 發現
+  「unet_name 不在 UNet 清單」就靜默退回預設 → 管理員怎麼選都跑原始模型（歷史紀錄如實記下預設值）。
+  e2e 四個模型槽都送 None，退回預設的結果與錯位無法區分，所以一直沒抓到。
+- 修正：刪除三個 handler 的死參數 custom_w/custom_h（全專案無任何讀取點）。
+- 防回歸：新增測試——①從實際建好的 Blocks 取出生成事件的 inputs，與 handler 簽名綁定，斷言最後四個 input
+  正好落在 unet_name/clip_name/video_vae/audio_vae；②以管理員身分帶非預設模型呼叫 handler，斷言 graph 與
+  task.params 用的是所選模型；③非管理員帶非預設模型 → 仍退回預設。
 
-### 待辦／後續注意
-- ComfyUI 後端目前離線（8188/8189 未跑）；custom nodes 實際生效要用者重啟 ComfyUI 後，於 /comfy_mss 走一次
-  `--live` e2e 或真實任務才算端到端驗證（comfy-mss 節點注冊、pymss 匯入皆只到 mock 層級）。
-- anima-turbo LoRA（使用者決定本輪不下載）：UI 選項保留，`loras/` 放入檔後管理頁重新掃描即可選到；
-  目前清單非空（有其他 LoRA），turbo 提交會退回「清單第一筆」而不是擋下。
-- 側欄連結 active 高亮比對的是長模組描述字串、頁面傳的是短 module_key——既有行為，本輪未動。
+## 第六輪施工完成紀錄（2026-11-23）— ✅
+- 刪除 `views/minimax/tabs/{t2v,i2v,r2v}_tab.py` handler 的死參數 custom_w/custom_h，四個模型下拉恢復正確對位。
+- `tests/test_model_access.py` 新增 `TestGenerateEventWiring`（3 個 tab 的 inputs↔簽名對位、管理員選擇真正進 workflow 與
+  task.params、非管理員仍退回預設）；以「把 bug 放回去」驗證測試確實會失敗，再還原。
+- pytest **357 passed**；minimax e2e 全綠、無殘留；`.server_status` 已恢復 OK；未 commit。
+- 注意：17:15 那筆 I2V 確實是用預設模型跑的（紀錄正確）；修正後需重新生成才會用到所選模型。
 
-## 本輪施工規畫（2026-11-21 第二輪）— MSS 400 修正 ＋ 人聲/伴奏雙軌混音預覽
+---
 
-### 使用者需求
-1. `/comfy_mss` 任何模型組合送出都 400 Bad Request（http://127.0.0.1:8188/prompt）→ 排查修正。
-2. 每次都輸出「人聲＋伴奏」兩軌；預覽區一根滑桿調整 vocal/inst 混合比例：最左＝純人聲、
-   最右＝純伴奏、正中間＝原曲（vocal+inst 總和），且**播放中能即時調整**。參考
-   `C:\Users\Arsene\Desktop\tools\AI\muscriptor`（web/src/audio.ts：兩 bus 各一個 GainNode，
-   播放中 setTargetAtTime 調 gain，滑桿即 mix 參數）。
+# 第七輪（2026-11-23）：手機「安裝此應用程式」桌面捷徑改用站方 icon
+## 現況與根因
+- gradio 6.30 每頁都輸出 `<link rel="manifest" href="/manifest.json">`（根絕對路徑），但我們的頁面掛在
+  /minimax 等子路徑，根 `/manifest.json` 沒有路由 → **404**。Android Chrome 只要 manifest 載入失敗，
+  捷徑一律用預設圖示（StackOverflow 78016974 實測：manifest 404／CORS 失敗→預設圖，修好即顯示站方圖）。
+- 現有 icon `assets/app_icon.png` 只有 64×64（使用者自製：影格＋播放鍵），桌面圖示需要 192/512。
+- 連線是 `http://192.168.0.13:7860`（非 HTTPS）→ 依 Chrome 安裝條件（web.dev/articles/install-criteria：
+  HTTPS＋manifest 含 name/short_name、192 與 512 icon、start_url、display）不會成為「真 PWA」，
+  而是桌面捷徑；但捷徑同樣吃 manifest＋icon，故兩條路一起照顧。
+## 規畫
+1. `utils/app_icons.py`：以 64 格座標向量重繪使用者 icon（取原檔實際色票與幾何，4× 超取樣抗鋸齒），產出
+   `app_icon_192.png`、`app_icon_512.png`（透明圓角，purpose any）、`app_icon_maskable_512.png`（滿版底色、
+   主體縮進 80% 安全圓內）、`apple-touch-icon.png`（180，iOS 不透明）。啟動時缺檔或比 `app_icon.png` 舊才重產；
+   若日後放入 ≥512px 的高解析原圖到 `app_icon.png`，改由原圖縮出各尺寸（使用者原作優先）。
+   （`.gitignore` 排除 *.png，所以一定要能由程式自動產生，新 clone 也有圖示。）
+2. `webapp/server.py`：根路由 `GET /manifest.json`（application/manifest+json）：name/short_name、id/start_url/scope=`/`
+   （"/" 會跳回上次使用的模組頁）、display=standalone、深色 theme/background、三個 icon。
+3. `<head>`：加 192 icon、apple-touch-icon、theme-color、apple-mobile-web-app-title；根跳轉頁補 manifest link。
+4. 名稱文案進 `ui_text/chrome.py`。測試：manifest 欄位與 icon 尺寸／可下載、head 連結、icon 產生器尺寸與快取規則。
 
-### 400 根因（讀 comfy-mss 安裝版原始碼定案）
-- `pymss_mss_separate.model_name` 的 COMBO 列舉＝comfy-mss 的**顯示名**
-  `"[主分類/次分類] 檔名.ckpt"`（services/catalog.py `entry_display_name`；pymss 條目 name 含 `.ckpt`）。
-  我們的 graph 送的是 ckpt 主幹名（`becruily_deux`）→ 不在列舉 → validate_prompt 400。
-  實際兩筆：`[vocal/vocal_instrumental_dual] becruily_deux.ckpt`、`[vocal/vocal_extraction] bs_roformer_voc_hyperacev2.ckpt`；
-  custom 節點 model_name＝custom 資料夾名（`bs_polarformer`，這條本來就對）。
-- 次要地雷（一起修）：`pymss_audio_ensemble.weight_i` 宣告是 **STRING**（parse_weight 才轉 float），
-  我們送 float → 集成圖也會 400。改送字串。
-- 其他核對過沒問題：device=auto ✓、source=huggingface ✓、save 節點 wav/flac/mp3 列舉 ✓、
-  filename 是 forceInput 的 STRING（API 可直接給字串）✓、`MSS_MAX_STEMS=8`（16 槽）與槽位算式一致 ✓、
-  pymss_load_audio 的 audio COMBO＝input 目錄檔名（上傳檔直接命中）✓。
-- 對齊方式：config 掃描時用本地 pymss 目錄條目（`list_models(supported=True)`）把「檔名/relpath」對應到
-  條目，名字改用 comfy-mss 顯示名；stems 優先用條目 `target_stem`（comfy-mss 同邏輯，`Vocals/Instrumental`
-  →兩軌），YAML 退回。兩軌槽位：vocal＝名字含 vocal 的軌（本專案三模型都是第 1 軌）、
-  inst＝其他軌中優先 instrument|inst|other|backing|accompaniment，再退回第一條非人聲軌。
-
-### 雙軌＋混音實作
-- **builder**：單模型＝1 個 separate → 兩個 `pymss_save_audio`（"95" vocal ←槽 2·vi、"96" inst ←槽 2·ii）。
-  集成＝兩個 `pymss_audio_ensemble`（"90" vocal、"91" inst，各接每個模型的對應槽）→ 95/96 兩個存檔。
-  檔名常數 `mss_vocal` / `mss_inst`。
-- **task 層**：`Task.output_paths`（全部完成輸出，第 0 筆＝video_path 主軌）進 to_dict/from_dict；
-  `extract_completed_outputs()` 回全部（節點 id 排序，vocal 95<96 inst）；comfy_progress／server_sync
-  逐筆下載/複製；`delete_task` 連帶清掉所有 output_paths。
-- **單模型選軌 UI**：原「輸出音軌」下拉語義改為「伴奏軌」（人聲固定輸出；選項＝非人聲軌，預設 auto）。
-- **播放器**（muscriptor 同型）：完成後輸出區改 `gr.HTML` 自備播放器 markup（data-attr 帶兩軌
-  gradio file URL）；混合邏輯放站體 head JS（`styles.py` 新增 `MSS_MIX_PLAYER_JS`，server.py head= 附掛）：
-  Web Audio 兩條 bus（fetch→decodeAudioData→GainNode→destination），播放中滑桿 input 直接改 gain
-  （g_v=min(1,2(1-p))、g_i=min(1,2p)，p=0.5 兩條都是 1 ＝ vocal+inst 原曲疊加），附播放/進度/時間/下載連結。
-  poll 用 gr.State 記已顯示任務 id，避免每 tick 重建播放器重複解碼。
-- **紀錄簿**：主預覽＝人聲軌（gr.Audio）；詳情顯示兩軌檔案路徑。
-- 參考工作流 `audio_mss_ensemble_v1.json` 同步改成雙集成＋雙存檔、model_name 用顯示名。
-- ui_text 新增：伴奏軌下拉文案、播放器標籤（純人聲／原曲／純伴奏）、下載連結文字、hint。
-- 測試：builder（雙存檔/雙集成/weight 字串/stem 槽位）、config 掃描顯示名＋target_stem stems（fake pymss 注入）、
-  e2e mock 改兩筆 saved_paths＋output_paths 斷言、page 測試 updated；最後起真的 ComfyUI 後端打
-  /object_info＋/prompt 驗證 200（驗證通過後立即 interrupt 並把後端關回原本離線狀態）。
-
-### 本輪施工完成紀錄（2026-11-21 第二輪）
-**完成項目**
-- **400 修正**：config 掃描把 catalog 模型名換成 comfy-mss 顯示名（`[分類/子分類] 檔名.ckpt`，
-  本地 pymss 目錄條目對映 relpath/檔名）、stems 優先用條目 `target_stem`；集成 `weight_i` 一律轉字串。
-  管理分頁缺檔比對改 `config.pymss_expected_missing`（裸名/顯示名都算有）。
-- **雙軌輸出**：builder 每支圖必存 "95"＝mss_vocal ＋ "96"＝mss_inst（集成時 "90"/"91" 兩顆 ensemble，
-  純人聲模型自動不參與伴奏鏈、伴奏只剩一源時直連存檔、完全沒有時省略 96）。
-  `Task.output_paths` 端到端（to_dict/from_dict、`extract_completed_outputs` 逐筆落地、delete_task 清兩軌）。
-- **混音播放器**：輸出區改 gr.HTML markup＋站體 head JS（muscriptor 同型雙 GainNode bus，
-  g_v=min(1,2(1-p))、g_i=min(1,2p)，正中間＝原曲；播放中 setTargetAtTime 即時調gain、
-  播放/進度/時間/兩軌下載連結；只有一軌時退回純 <audio>）。伴奏下拉改「伴奏軌」語意。
-- **修掉兩個任務層 bug**：①comfy_progress 完成日誌殘留舊變數名 `local_path`（NameError 被 poll 的
-  except 吞掉→worker 無限迴圈，測試掛 25 分鐘才抓到）；②monitor worker 與輪詢 sync 的雙重複製競態
-  （兩份複製會覆蓋 output_paths，播放器 URL 與任務對不上）→ 迴圈開頭加 completed 守衛。
-- 參考工作流 `audio_mss_ensemble_v1.json`：model_name 改顯示名、加伴奏 ensemble＋第二顆 Save Audio、
-  links 兩端槽位全部腳本驗證。
-
-**Gradio 6 注意事項（本輪發現）**：事件輸出的 `gr.State` 不會出現在 gradio API 回傳元組
-（`gr.BrowserState` 會）；`/handle_mss_generate` 的 shown_player 只在站內事件流生效，
-e2e 用 gradio_client 解包要按「剔除 State」的 4 元組。另：click→then→then 鏈條的最後一個流元素
-可能是按鈕切換事件的 update dict，e2e 改為挑「進度含 100% 且播放器為字串」的那一呼。
-
-**驗證結果**
-- pytest：**331 passed**（builder 雙存檔/雙集成/weight 字串/stem 選擇、config 顯示名掃描＋假 pymss
-  注入、expected_missing、page handler 五元組＋播放器 HTML、聯動、UI 結構）。
-- e2e 四套全綠零殘留：comfy_mss（雙 saved_paths、兩軌落地 RIFF、播放器 URL、純人聲模型直連伴奏存檔）、
-  comfy_image、minimax、upscaler。
-- **真的 ComfyUI 後端實測**（驗證後已關回離線）：/object_info 的 model_name 列舉包含兩筆顯示名、
-  `pymss_audio_ensemble.weight_1`＝STRING；雙軌圖 POST /prompt **200**（原 400 消失）；完整跑完真的生成
-  `mss_vocal.wav`＋`mss_inst.wav`（各 176KB，RIFF），驗證檔全數刪除，input/output/outputs 零殘留。
-
-**已知行為（非 bug）**：HyperACEv2 这类純人聲提取模型的組合沒有伴奏軌 → 播放器退回單軌純人聲、
-伴奏下拉自動隱藏；兩軌同名檔（mss_vocal/mss_inst）在 ComfyUI 端由 pymss_save_audio 直接命名。
-
-### 本輪施工完成紀錄（2026-11-22 第三輪）— bs_polarformer 400 追查 ＋ UI 預設值調整
-**使用者需求**：勾 bs_polarformer 仍 400？→ 查證；選項 label 改易讀（model 原名在前、[分類] 保留）；
-預設輸出格式 MP3；預設勾 mel-band-roformer Deux。
-
-**bs_polarformer 追查（真的後端）**
-- `pymss_custom_mss_separate` 列舉實測：model_name=["bs_polarformer"]、model_type 含 bs_roformer
-  → 我們送的值本來就對。單選 polarformer 實測 POST /prompt **200（node_errors 空）並完整生成兩軌**
-  （mss_vocal/mss_inst .wav）。custom 節點列舉在後端**啟動時**建立，模型檔是在後端運行中放進去的
-  → 舊後端程序的列舉可能還是舊狀態；要重啟後端才看得到（本輪驗證已把後端關回離線，下次啟動即全新）。
-- **顺帶挖出真正的集成 bug**：`pymss_audio_ensemble` 的 weight_1..10 **全部是 required**
-  （有 default 但 API 沒給會 `required_input_missing`、該節點執行失敗 → 只存出伴奏軌）。
-  已讓 builder 把十個權重一律補 "1.0"（參與者的照滑桿值）。實測 hyperacev2＋polarformer 集成＋MP3：
-  /prompt 200、node_errors 空、`mss_vocal_00002.mp3`＋`mss_inst_00003.mp3` 兩軌都落地。
-
-**UI 變更**
-- `_choice_label`：易讀原名在前＋[分類/子分類] 後置＋（音軌清單），custom 標 [custom]；
-  實際送後端的 value 仍是 comfy-mss 顯示名，不受影響。
-- 預設：輸出格式 MP3；模型預設勾 `PYMSS_EXPECTED_MODELS[0]`（becruily_deux＝Mel-Band-Roformer Deux）。
-
-**驗證**：全量 pytest **335 passed**；builder（weight 十筆補齊斷言）、page（label/預設值）；
-mss e2e 重跑全綠（四套 e2e 皆綠）；後端殘留清乾淨
-（使用者的 mss_vocal/mss_inst 輸出檔 2026-11-21 23:36–23:55 保留不動）。
+## 第七輪施工完成紀錄（2026-11-23）— ✅
+- `utils/app_icons.py`（新）：向量重繪使用者 icon → `assets/app_icon_192.png`、`app_icon_512.png`、
+  `app_icon_maskable_512.png`、`apple-touch-icon.png`；伺服器啟動時缺檔／過期才重產；≥512px 原圖優先。
+- `webapp/server.py`：根 `GET /manifest.json`（application/manifest+json）；根跳轉頁補 manifest link。
+- `components/styles.py` FAVICON_HTML：192 icon、apple-touch-icon、theme-color、mobile/apple web-app meta。
+- `ui_text/chrome.py`：`CHROME_PWA_NAME`「AI 影片工作平台」、`CHROME_PWA_SHORT_NAME`「AI 工作平台」。
+- 驗證：正式站 `/manifest.json` 200、四個 icon 200；真 Chrome 渲染後 DOM 有 manifest/apple-touch-icon/192 icon/
+  theme-color，manifest 可解析出 3 個 icon。pytest **363 passed**（新增 test_app_icons 5 項、routing 1 項）。
+- e2e：upscaler／comfy_image 綠；minimax Step 6（最後一筆 video 欄空）與 comfy_mss Step 4（完成那筆缺播放器）
+  **偶發失敗**，重跑 4 次 3 綠、失敗點會漂移；伺服器端任務皆正常完成存檔。本輪改動不碰生成／任務路徑，
+  判定為既有的「mock 瞬間完成 × gradio 串流最後一筆」時序問題，**未修**，待另開一輪調查。
+- 附帶：修好 `~/.local/bin/fetch.py` 遇轉址必崩的兩個 bug（迭代未呼叫的 method、chain 初值 None）。
+- `.server_status` 已恢復 OK；未 commit。

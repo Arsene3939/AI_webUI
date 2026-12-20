@@ -40,14 +40,15 @@ class ComfyMssPage(WebPageScaffold):
                 own_header=True,
             )
 
-            # Super User 動態可見性（管理分頁）
-            def update_admin_tab_visibility(request: gr.Request):
-                is_admin = AdminManager.is_super_user(request)
+            # Super User 動態可見性（管理分頁；IP 或裝置 ID 白名單任一命中）
+            def update_admin_tab_visibility(device_id: str, request: gr.Request):
+                is_admin = AdminManager.is_super_user(request, device_id)
                 # 單一輸出 → 必須直接回 update dict，不能包成 list
                 return gr.update(visible=is_admin)
 
             self.blocks.load(
                 update_admin_tab_visibility,
+                inputs=[self.device_id_state],
                 outputs=[self.comfy_mss_view.admin_tab.tab],
             )
 

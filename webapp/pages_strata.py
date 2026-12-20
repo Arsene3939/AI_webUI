@@ -39,9 +39,9 @@ class StrataPage(WebPageScaffold):
                 own_header=True,
             )
 
-            # Super User dynamic visibility on page load
-            def update_admin_tab_visibility(request: gr.Request):
-                is_admin = AdminManager.is_super_user(request)
+            # Super User dynamic visibility on page load（IP 或裝置 ID 白名單任一命中）
+            def update_admin_tab_visibility(device_id: str, request: gr.Request):
+                is_admin = AdminManager.is_super_user(request, device_id)
                 # NOTE: single output -> must return the update dict DIRECTLY.
                 # Wrapping it in a list hands the whole list to the Tab slot as a raw
                 # prediction, which trips gradio's "Tab not a valid output" guard.
@@ -49,6 +49,7 @@ class StrataPage(WebPageScaffold):
 
             self.blocks.load(
                 update_admin_tab_visibility,
+                inputs=[self.device_id_state],
                 outputs=[self.strata_view.admin_tab.tab],
             )
 

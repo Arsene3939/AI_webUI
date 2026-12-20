@@ -91,7 +91,8 @@ class ComfyToolbarComponent:
         btn_update = self.poll_backend_status()
         yield btn_update, f"{msg}"
 
-    def on_stop_backend(self, request: Optional[gr.Request] = None) -> Tuple[dict, str]:
+    def on_stop_backend(self, device_id: Optional[str] = None,
+                        request: Optional[gr.Request] = None) -> Tuple[dict, str]:
         """Handler for stopping ComfyUI backend process.
 
         SAFEGUARD (regular users): while any generation job is still queued/running
@@ -103,7 +104,7 @@ class ComfyToolbarComponent:
         interrupted first (so history stays honest and device UIs free up), then the
         backend process is killed.
         """
-        if AdminManager.is_super_user(request):
+        if AdminManager.is_super_user(request, device_id):
             active = task_manager.get_active_tasks_overview()
             if active:
                 interrupted = task_manager.interrupt_device_tasks(device_id=None, module=None)
@@ -126,11 +127,16 @@ class ComfyToolbarComponent:
         btn_update = self.poll_backend_status()
         return btn_update, f"{msg}"
 
-    def register_events(self, timer: Optional[gr.Timer] = None):
-        """Binds click and timer tick listeners."""
+    def register_events(self, timer: Optional[gr.Timer] = None,
+                        device_id_state: Optional[gr.Component] = None):
+        """Binds click and timer tick listeners.
+        device_id_state：帶入裝置 ID BrowserState，讓裝置 ID 白名單的管理員
+        也能走 FORCE-stop 路徑（Spec 2026-11-23 任務 2）。"""
         if self.start_btn and self.status_msg:
             self.start_btn.click(self.on_start_backend, outputs=[self.start_btn, self.status_msg])
         if self.stop_btn and self.status_msg:
-            self.stop_btn.click(self.on_stop_backend, outputs=[self.start_btn, self.status_msg])
+            stop_inputs = [device_id_state] if device_id_state is not None else None
+            self.stop_btn.click(self.on_stop_backend, inputs=stop_inputs,
+                                outputs=[self.start_btn, self.status_msg])
         if timer and self.start_btn:
             timer.tick(self.poll_backend_status, outputs=[self.start_btn])

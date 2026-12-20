@@ -5,6 +5,7 @@ import os
 import time
 from typing import List, Tuple, Optional
 import gradio as gr
+from core.task_display import build_task_detail_html
 from task_manager import task_manager
 from ui_text import (
     TASK_HISTORY_DEFAULT_INFO,
@@ -13,16 +14,12 @@ from ui_text import (
     TASK_HISTORY_EMPTY_CHOICE,
     TASK_HISTORY_ICON_FAILED,
     TASK_HISTORY_ICON_INTERRUPTED,
-    TASK_HISTORY_INFO_DONE,
-    TASK_HISTORY_INFO_FAILED,
     TASK_HISTORY_LABEL_MARKED_TEMPLATE,
     TASK_HISTORY_LABEL_TEMPLATE,
     TASK_HISTORY_REFRESH_BTN,
     TASK_HISTORY_SELECT_HINT,
     TASK_HISTORY_VIDEO_LABEL,
     TASK_HISTORY_VIDEO_MISSING,
-    TASK_STATUS_LABEL_FAILED,
-    TASK_STATUS_LABEL_INTERRUPTED,
 )
 
 
@@ -64,7 +61,7 @@ def get_history_dropdown_choices(
 
 def on_select_history_item(selected_task_id: str, device_id: Optional[str],
                            missing_msg: Optional[str] = None) -> Tuple[Optional[str], str]:
-    """Loads video path and markdown info for selected historical task.
+    """Loads media path and the detail-card HTML for the selected historical task.
     `missing_msg`：輸出檔不存在時的提示（圖片/音訊頁傳自己的文案，預設＝影片原文案）。"""
     missing_msg = missing_msg or TASK_HISTORY_VIDEO_MISSING
     if not selected_task_id:
@@ -73,34 +70,15 @@ def on_select_history_item(selected_task_id: str, device_id: Optional[str],
     if not task:
         return None, missing_msg
 
-    t_str = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(task.created_at))
-
-    # Failed/interrupted job: no video to show, but surface the record and its stop reason
-    # instead of pretending the entry doesn't exist (Spec 2026-10-31 task 2).
+    # Failed/interrupted job: no media to show, but surface the record, its stop reason
+    # and every parameter instead of pretending the entry doesn't exist (Spec 2026-10-31 task 2).
     if task.status in ("failed", "interrupted"):
-        status_label = TASK_STATUS_LABEL_INTERRUPTED if task.status == "interrupted" else TASK_STATUS_LABEL_FAILED
-        info_md = TASK_HISTORY_INFO_FAILED.format(
-            status_label,
-            task.task_type,
-            t_str,
-            status_label,
-            task.step,
-            task.total_steps,
-            task.message,
-            task.prompt,
-        )
-        return None, info_md
+        return None, build_task_detail_html(task)
 
     if not task.video_path or not os.path.exists(task.video_path):
         return None, missing_msg
-    info_md = TASK_HISTORY_INFO_DONE.format(
-        task.task_type,
-        t_str,
-        task.elapsed,
-        os.path.basename(task.video_path),
-        task.prompt,
-    )
-    return task.video_path, info_md
+    # 詳細資料卡：基本資訊＋使用模型＋全部生成參數＋產出檔案＋提示詞（Spec 2026-11-23）
+    return task.video_path, build_task_detail_html(task)
 
 
 def on_delete_history_item(
@@ -159,10 +137,11 @@ class HistoryGalleryComponent:
         self.dropdown: Optional[gr.Dropdown] = None
         self.delete_btn: Optional[gr.Button] = None
         self.video_preview: Optional[gr.Component] = None
-        self.task_info: Optional[gr.Markdown] = None
+        self.task_info: Optional[gr.HTML] = None
 
     def render(self) -> "HistoryGalleryComponent":
-        with gr.Row():
+        # elem_classes：手機版按鈕列重排用（components/styles.py 的 .history-toolbar）
+        with gr.Row(elem_classes=["history-toolbar"]):
             self.refresh_btn = gr.Button(TASK_HISTORY_REFRESH_BTN, variant="secondary", scale=1)
             self.dropdown = gr.Dropdown(
                 choices=get_history_dropdown_choices(None, task_type=self.task_type, module=self.module),
@@ -171,6 +150,7 @@ class HistoryGalleryComponent:
                 scale=6,
                 filterable=False,
                 allow_custom_value=False,
+                elem_classes=["history-dropdown"],
             )
             self.delete_btn = gr.Button(TASK_HISTORY_DELETE_BTN, variant="stop", scale=1)
 
@@ -178,7 +158,8 @@ class HistoryGalleryComponent:
             with gr.Column(scale=1):
                 self.video_preview = _make_preview_component(self.output_kind, self.preview_label)
             with gr.Column(scale=1):
-                self.task_info = gr.Markdown(TASK_HISTORY_DEFAULT_INFO)
+                # gr.HTML（非 Markdown）：詳細資料卡自帶結構與 RWD 樣式，見 core/task_display
+                self.task_info = gr.HTML(TASK_HISTORY_DEFAULT_INFO)
         return self
 
     def register_events(self, device_id_state: gr.BrowserState):

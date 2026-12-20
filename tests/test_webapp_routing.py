@@ -296,3 +296,39 @@ def test_router_js_tab_map_is_valid_json_fragment():
     end = js.index(";", start)
     parsed = json.loads(js[start:end])
     assert parsed == TAB_SEGMENTS
+
+
+def test_web_app_manifest_for_home_screen_install(client):
+    """Spec 2026-11-23 第七輪：gradio 每頁輸出根絕對路徑 <link rel="manifest" href="/manifest.json">，
+    根路由必須接住（404 時 Android Chrome 的「安裝此應用程式」只用預設圖示）。
+    manifest 符合 Chrome 安裝條件：name/short_name、192 與 512 icon、start_url、display。"""
+    from PIL import Image
+    import io
+    from components.styles import PWA_THEME_COLOR
+    from ui_text import CHROME_PWA_NAME, CHROME_PWA_SHORT_NAME
+
+    resp = client.get("/manifest.json")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("application/manifest+json")
+    m = resp.json()
+    assert m["name"] == CHROME_PWA_NAME and m["short_name"] == CHROME_PWA_SHORT_NAME
+    assert m["start_url"] == "/" and m["scope"] == "/" and m["display"] == "standalone"
+    assert m["theme_color"] == m["background_color"] == PWA_THEME_COLOR
+    assert "prefer_related_applications" not in m
+
+    by_key = {(i["sizes"], i["purpose"]): i["src"] for i in m["icons"]}
+    assert {("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")} <= set(by_key)
+    for (sizes, _purpose), src in by_key.items():
+        r = client.get(src)
+        assert r.status_code == 200 and r.headers["content-type"] == "image/png"
+        w = int(sizes.split("x")[0])
+        assert Image.open(io.BytesIO(r.content)).size == (w, w), src
+
+    # 每個模組頁都帶 manifest link（gradio 原生）＋大圖示／apple-touch-icon（head=）
+    for name in PAGES:
+        idx = client.get(f"/{name}/", headers={"Accept": "text/html"}).text
+        assert 'rel="manifest" href="/manifest.json"' in idx, f"manifest link missing on /{name}/"
+        assert "apple-touch-icon.png" in idx and "app_icon_192.png" in idx, f"icons missing on /{name}/"
+    assert '<link rel="manifest" href="/manifest.json">' in ROOT_HTML
+    touch = client.get("/assets/apple-touch-icon.png")
+    assert touch.status_code == 200 and Image.open(io.BytesIO(touch.content)).size == (180, 180)

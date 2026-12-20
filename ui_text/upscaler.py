@@ -105,29 +105,90 @@ TASK_HISTORY_DROPDOWN_LABEL = "選取歷史任務"
 TASK_HISTORY_DELETE_BTN = "🗑️ 刪除此紀錄"
 TASK_HISTORY_VIDEO_LABEL = "影片播放"
 
-# 任務詳細資料 Markdown（{} 依序：status_label, task_type, t_str, status_label,
-# step, total_steps, message, prompt）
-TASK_HISTORY_INFO_FAILED = """
-        ### 📜 任務詳細資料（{}）
-        * **任務類型**：`{}`
-        * **建立時間**：{}
-        * **狀態**：{}（進行到 {}/{} 步）
-        * **說明**：{}
-        * **提示詞**：
-        ```text
-        {}
-        ```
-        """
+# 任務詳細資料卡（core/task_display.build_task_detail_html；歷史頁與管理頁共用，
+# Spec 2026-11-23 第五輪：改 HTML 卡片——Markdown 版被去縮排吃掉而顯示原始字）
+TASK_DETAIL_TITLE = "📜 任務詳細資料"
+TASK_DETAIL_TITLE_ADMIN = "📜 任務詳細資料（管理員檢視）"
+TASK_DETAIL_ROW_TASK_ID = "任務代碼"
+TASK_DETAIL_ROW_DEVICE = "所屬裝置"
+TASK_DETAIL_ROW_TYPE = "任務類型"
+TASK_DETAIL_ROW_STATUS = "狀態"
+TASK_DETAIL_ROW_MESSAGE = "說明"
+TASK_DETAIL_ROW_CREATED = "建立時間"
+TASK_DETAIL_ROW_ELAPSED = "生成耗時"
+TASK_DETAIL_STATUS_PROGRESS = "{}（進行到 {}/{} 步）"
+TASK_DETAIL_SECTION_MODELS = "🧠 使用模型"
+TASK_DETAIL_SECTION_PARAMS = "⚙️ 生成參數"
+TASK_DETAIL_SECTION_OUTPUTS = "📁 產出檔案"
+TASK_DETAIL_SECTION_PROMPT = "📝 提示詞"
+TASK_DETAIL_SECTION_NEGATIVE = "🚫 負向提示詞"
+TASK_DETAIL_MODELS_UNRECORDED = "此紀錄未保存模型資訊（較早版本產生的紀錄）"
+TASK_STATUS_LABEL_DONE = "已完成"
 
-# 完整任務詳細資料 Markdown（{} 依序：task_type, t_str, elapsed, 檔案名稱, prompt）
-TASK_HISTORY_INFO_DONE = """
-    ### 📜 任務詳細資料
-    * **任務類型**：`{}`
-    * **建立時間**：{}
-    * **生成耗時**：{} 秒
-    * **檔案名稱**：`{}`
-    * **提示詞**：
-    ```text
-    {}
-    ```
-    """
+# 參數值格式化用文案
+TASK_PARAM_BOOL_YES = "是"
+TASK_PARAM_BOOL_NO = "否"
+TASK_PARAM_EMPTY = "—"
+TASK_PARAM_LIST_JOINER = "、"
+
+# 「使用模型」段的模型鍵 → 標籤（依此順序顯示；其餘鍵歸「生成參數」）
+TASK_MODEL_LABELS = {
+    "unet": "UNet 模型",
+    "clip": "CLIP 模型",
+    "vae": "VAE 模型",
+    "video_vae": "影片 VAE",
+    "audio_vae": "音訊 VAE",
+    "lora": "LoRA 模型",
+    "model": "放大模型",
+    "models": "分離模型",
+}
+
+# 生成參數清單：參數鍵 → 易讀中文標籤（沒列到的鍵自動把底線轉空格顯示）
+TASK_PARAM_LABELS = {
+    # 通用／minimax
+    "aspect_ratio": "長寬比",
+    "quality_level": "品質",
+    "quality": "品質",
+    "duration": "影片長度(秒)",
+    "seed": "隨機種子",
+    "steps": "推論步數",
+    "denoise": "去噪強度",
+    "sampler": "取樣器",
+    "scheduler": "排程器",
+    "fps": "FPS",
+    "width": "寬度",
+    "height": "高度",
+    "first_frame": "首幀圖片",
+    "last_frame": "尾幀圖片",
+    "ref_img_1": "參考圖 1",
+    "ref_img_2": "參考圖 2",
+    "ref_img_3": "參考圖 3",
+    "ref_img_4": "參考圖 4",
+    "ref_video": "參考影片",
+    "ref_audio": "參考音訊",
+    "ref_image_size": "參考圖解析度",
+    # comfy_image（Anima）
+    "turbo": "Turbo 模式",
+    # upscaler
+    "video": "輸入影片檔",
+    "output_format": "輸出格式",
+    "bit_depth": "位元深度",
+    "post_scale": "放大倍率",
+    # comfy_mss（音訊分離）
+    "audio": "輸入音訊檔",
+    "ensemble": "集成模式",
+    "ensemble_type": "集成演算法",
+    "weights": "集成權重",
+    "inst_stem": "伴奏軌",
+    "format": "輸出格式",
+    "sample_rate": "取樣率",
+    "wav_bit_depth": "WAV 位元深度",
+    "flac_bit_depth": "FLAC 位元深度",
+    "mp3_bit_rate": "MP3 位率",
+    "batch_size": "批次大小",
+    "overlap_size": "重疊區塊",
+    "chunk_size": "區塊大小",
+    "normalize": "正規化",
+    "enable_tta": "TTA 增強",
+    "standardize": "標準化",
+}

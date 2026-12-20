@@ -57,21 +57,27 @@ class ComfyUIAdminTab(BaseAdminTab):
         pass
 
     def register_custom_events(self, session_ctx: Any) -> None:
-        """Registers ComfyUI controls events and invokes register_comfy_events hook."""
+        """Registers ComfyUI controls events and invokes register_comfy_events hook.
+        門護同時帶 request（IP）與 device_id_state（裝置 ID 白名單）。"""
+        device_state = session_ctx.device_id_state
         self.free_vram_btn.click(
             AdminManager.on_free_vram,
+            inputs=[device_state],
             outputs=[self.op_msg],
         )
         self.restart_backend_btn.click(
             AdminManager.on_restart_backend,
+            inputs=[device_state],
             outputs=[self.op_msg],
         )
         self.cancel_current_btn.click(
             AdminManager.on_cancel_current_task,
+            inputs=[device_state],
             outputs=[self.queue_html, self.op_msg],
         )
         self.clear_queue_btn.click(
             AdminManager.on_clear_queue,
+            inputs=[device_state],
             outputs=[self.queue_html, self.op_msg],
         )
         self.refresh_queue_btn.click(
@@ -82,13 +88,14 @@ class ComfyUIAdminTab(BaseAdminTab):
         # Auto-refresh the ComfyUI queue panel on the shared 5s admin heartbeat
         # (one localhost /queue GET per tick: negligible next to the existing 0.5s probe).
         if getattr(self, "auto_refresh_timer", None) is not None:
-            def auto_queue_refresh(req: gr.Request = None):
-                if not AdminManager.is_super_user(req):
+            def auto_queue_refresh(device_id, req: gr.Request = None):
+                if not AdminManager.is_super_user(req, device_id):
                     return gr.update()
                 return AdminManager.build_admin_queue_html()
 
             self.auto_refresh_timer.tick(
                 auto_queue_refresh,
+                inputs=[session_ctx.device_id_state],
                 outputs=[self.queue_html],
             )
 

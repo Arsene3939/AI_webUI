@@ -12,7 +12,7 @@ What it removes:
     dev_stranger_/dev_legacy_/dev_e2e_ prefixes)
   - outputs/inputs/ archived uploads belonging to those purged task records
 
-What it NEVER removes: real user videos/records, admin_ips.json, webui.log.
+What it NEVER removes: real user videos/records, admin_devices.json, webui.log.
 
 NOTE: run this while the WebUI server is STOPPED — otherwise the live in-memory
 task manager may rewrite the history file and undo the purge.

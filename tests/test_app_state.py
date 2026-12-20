@@ -693,21 +693,22 @@ class TestStateRestoration:
         assert check_super_user_visibility(req_phone) == {"__type__": "update", "visible": False}
 
         # Gradio special_args type hint injection validation
+        # （簽名 (request, device_id)：request 由型別註解注入、device_id 吃 BrowserState 輸入）
         from gradio.helpers import special_args
-        injected, _, _, _ = special_args(check_super_user_visibility, inputs=[], request=req_phone)
-        assert len(injected) == 1 and injected[0] is req_phone
+        injected, _, _, _ = special_args(check_super_user_visibility, inputs=["dev_x"], request=req_phone)
+        assert injected[0] is req_phone and "dev_x" in injected
 
         # 2. Status badge & Toggle
         set_server_status(SERVER_STATUS_OK)
         badge_ok = build_admin_status_badge()
         assert "正常服務中" in badge_ok
 
-        badge_up, btn_up, msg_up = on_toggle_server_status(req_local)
+        badge_up, btn_up, msg_up = on_toggle_server_status(request=req_local)
         assert "維護更新中" in badge_up
         assert "恢復正常服務" in btn_up["value"]
 
         # LAN user cannot toggle status
-        _, _, msg_denied = on_toggle_server_status(req_lan)
+        _, _, msg_denied = on_toggle_server_status(request=req_lan)
         assert "權限不足" in msg_denied
 
         # Restore to OK
@@ -736,64 +737,68 @@ class TestStateRestoration:
         assert any(t2.task_id == val for _, val in all_choices)
 
         # Admin selects task to view parameters
-        video_p, info_md = on_select_admin_task(t1.task_id, req_local)
+        video_p, info_md = on_select_admin_task(t1.task_id, request=req_local)
         assert "Admin task dev 1" in info_md
         assert "dev_user_1" in info_md
+        # 生成參數清單（Spec 2026-11-23 任務 1）：task.params 的鍵值都要出現在詳細裡
+        assert "生成參數" in info_md and "<dt>推論步數</dt><dd>10</dd>" in info_md
 
         # Admin clean failed tasks
-        up_choices, _, clean_msg, _ = on_clean_failed_tasks("全部裝置", "全部狀態", req_local)
+        up_choices, _, clean_msg, _ = on_clean_failed_tasks("全部裝置", "全部狀態", request=req_local)
         assert "已清除" in clean_msg
         assert task_manager.get_task(t2.task_id) is None
 
         # Admin delete specific task
-        on_delete_admin_task(t1.task_id, "全部裝置", "全部狀態", req_local)
+        on_delete_admin_task(t1.task_id, "全部裝置", "全部狀態", request=req_local)
         assert task_manager.get_task(t1.task_id) is None
 
-        # 4. Admin IP List (管理員名單) Management
+        # 4. Admin device-ID list（本機 IP 以外一律以裝置 ID 授權）— Spec 2026-11-23 第五輪
         from app import (
-            load_admin_ip_list,
-            save_admin_ip_list,
-            build_admin_ip_list_html,
-            get_admin_ip_remove_choices,
-            on_add_admin_ip,
-            on_remove_admin_ip,
+            load_admin_device_list,
+            save_admin_device_list,
+            build_admin_device_list_html,
+            get_admin_device_remove_choices,
+            on_add_admin_device,
+            on_remove_admin_device,
         )
 
         try:
-            # Initially, phone IP is not admin
+            # Initially, phone device is not admin
             assert is_super_user(req_phone) is False
 
-            # Non-admin cannot add IP
-            html_deny, _, deny_msg = on_add_admin_ip("192.168.0.11", req_phone)
+            # Non-admin caller cannot add a device
+            html_deny, _, deny_msg = on_add_admin_device("dev_phone_x", "dev_phone_x", req_phone)
             assert "權限不足" in deny_msg
 
-            # Admin adds phone IP (192.168.0.11)
-            html_added, rem_up, add_msg = on_add_admin_ip("192.168.0.11", req_local)
-            assert "已成功將 IP '192.168.0.11' 加入管理員名單" in add_msg
-            assert "192.168.0.11" in load_admin_ip_list()
-            assert "192.168.0.11" in html_added
+            # Admin adds the phone's device ID
+            html_added, rem_up, add_msg = on_add_admin_device("dev_phone_x", None, req_local)
+            assert "已成功將裝置 ID 'dev_phone_x' 加入管理員名單" in add_msg
+            assert "dev_phone_x" in load_admin_device_list()
+            assert "dev_phone_x" in html_added
 
-            # Now phone IP is recognized as super user and can view Admin tab
-            assert is_super_user(req_phone) is True
-            assert check_super_user_visibility(req_phone) == {"__type__": "update", "visible": True}
+            # Device ID (from the phone's browser) now grants super user
+            assert is_super_user(req_phone, "dev_phone_x") is True
+            assert check_super_user_visibility(req_phone, "dev_phone_x") == {"__type__": "update", "visible": True}
+            # ...but the phone without its device ID is still nobody
+            assert is_super_user(req_phone, None) is False
 
             # Duplicate add rejection
-            _, _, dup_msg = on_add_admin_ip("192.168.0.11", req_local)
+            _, _, dup_msg = on_add_admin_device("dev_phone_x", None, req_local)
             assert "已在管理員名單中" in dup_msg
 
-            # Invalid IP rejection
-            _, _, inv_msg = on_add_admin_ip("not-an-ip", req_local)
-            assert "不是正確的 IP 格式" in inv_msg
+            # Invalid device ID rejection
+            _, _, inv_msg = on_add_admin_device("not a device id!!", None, req_local)
+            assert "不是有效的裝置 ID" in inv_msg
 
-            # Admin removes phone IP
-            html_removed, rem_up2, rem_msg = on_remove_admin_ip("192.168.0.11", req_local)
-            assert "已將 IP '192.168.0.11' 從管理員名單中移除" in rem_msg
-            assert "192.168.0.11" not in load_admin_ip_list()
+            # Admin removes the device entry
+            html_removed, rem_up2, rem_msg = on_remove_admin_device("dev_phone_x", None, req_local)
+            assert "已將裝置 ID 'dev_phone_x' 從管理員名單中移除" in rem_msg
+            assert "dev_phone_x" not in load_admin_device_list()
 
-            # Phone IP is revoked
-            assert is_super_user(req_phone) is False
-            assert check_super_user_visibility(req_phone) == {"__type__": "update", "visible": False}
+            # Device is revoked
+            assert is_super_user(req_phone, "dev_phone_x") is False
+            assert check_super_user_visibility(req_phone, "dev_phone_x") == {"__type__": "update", "visible": False}
 
         finally:
-            save_admin_ip_list([])
+            save_admin_device_list([])
 

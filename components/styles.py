@@ -8,7 +8,19 @@ CSS and JavaScript definitions for MiniMax-H3 and multi-module AI WebUI.
 # 跳轉頁的 <head> 都注入下面的 link（絕對路徑，跨 mount 通用）。
 # 另外 server.py 掛了 /favicon.ico 路由兜底直接打 /favicon.ico 的瀏覽器。
 FAVICON_FILE = "assets/app_icon.png"
-FAVICON_HTML = f'<link rel="icon" type="image/png" href="/{FAVICON_FILE}">'
+# 手機桌面捷徑／安裝（Spec 2026-11-23 第七輪）：大尺寸 icon、iOS apple-touch-icon、狀態列底色。
+# 各尺寸由 utils/app_icons.py 於伺服器啟動時產生；manifest 在根路由 /manifest.json（server.py），
+# gradio 每頁已自帶 <link rel="manifest" href="/manifest.json">，這裡不重複。
+PWA_THEME_COLOR = "#0b1220"
+FAVICON_HTML = (
+    f'<link rel="icon" type="image/png" href="/{FAVICON_FILE}">'
+    '<link rel="icon" type="image/png" sizes="192x192" href="/assets/app_icon_192.png">'
+    '<link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">'
+    f'<meta name="theme-color" content="{PWA_THEME_COLOR}">'
+    '<meta name="mobile-web-app-capable" content="yes">'
+    '<meta name="apple-mobile-web-app-capable" content="yes">'
+    '<meta name="apple-mobile-web-app-title" content="__PWA_SHORT_NAME__">'
+)
 
 CUSTOM_CSS = """
 /* Responsive adjustments for mobile screens */
@@ -422,6 +434,69 @@ a.dashboard-link.active {
     border-radius: 8px;
 }
 .mss-hint { font-size: 0.8em; opacity: 0.6; }
+
+/* ==================================================================
+   任務詳細資料卡（歷史分頁／管理頁共用，core/task_display.py，Spec 2026-11-23）
+   顏色一律走 gradio 主題變數（深淺色都可讀）；長模型名／檔名／提示詞強制換行，
+   手機（≤640px）標籤欄收窄、字級略縮，值自動換行，不再橫向捲動。
+   ================================================================== */
+.task-detail {
+    font-size: 0.92rem;
+    line-height: 1.55;
+    color: var(--body-text-color);
+    min-width: 0;
+}
+.task-detail .td-title { font-size: 1.05rem; font-weight: 700; margin-bottom: 8px; }
+.task-detail .td-sec {
+    font-weight: 700;
+    margin: 12px 0 6px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-color-primary);
+}
+.task-detail .td-grid {
+    display: grid;
+    grid-template-columns: minmax(6.5em, max-content) minmax(0, 1fr);
+    gap: 4px 14px;
+    margin: 0;
+}
+.task-detail .td-grid dt { color: var(--body-text-color-subdued); font-weight: 600; }
+.task-detail .td-grid dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.task-detail code {
+    font-size: 0.86em;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--background-fill-secondary);
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+.task-detail .td-files { margin: 0; padding-left: 1.2em; }
+.task-detail .td-files li { overflow-wrap: anywhere; }
+.task-detail .td-prompt {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 260px;
+    overflow-y: auto;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color-primary);
+    background: var(--background-fill-secondary);
+}
+.task-detail .td-note { color: var(--body-text-color-subdued); font-style: italic; }
+
+@media (max-width: 640px) {
+    /* 手機：維持兩欄但標籤欄封頂 34%、字級略縮，長值自動換行（全堆疊會把參數表拉得太長） */
+    .task-detail { font-size: 0.86rem; }
+    .task-detail .td-grid { grid-template-columns: minmax(4.5em, 34%) minmax(0, 1fr); gap: 3px 10px; }
+    /* 歷史分頁按鈕列：下拉獨占一行在上，刷新／刪除兩鈕並排在下 */
+    .history-toolbar { flex-wrap: wrap !important; }
+    /* gradio 會把表單元件包進 div.form，故以 :has() 命中下拉的外層 */
+    .history-toolbar > .form:has(.history-dropdown),
+    .history-toolbar > .history-dropdown { flex: 1 1 100% !important; order: -1; }
+    .history-toolbar > button {
+        flex: 1 1 40% !important; min-width: 0 !important;
+        white-space: nowrap; padding-left: 8px !important; padding-right: 8px !important;
+    }
+}
 """
 
 CUSTOM_HEAD_JS = """
@@ -710,3 +785,7 @@ CUSTOM_HEAD_JS = (
     .replace("__PAUSE_BTN__", COMFY_MSS_PAUSE_BTN)
     .replace("__FAILED__", COMFY_MSS_PLAYER_FAILED)
 )
+
+import html as _html
+from ui_text import CHROME_PWA_SHORT_NAME
+FAVICON_HTML = FAVICON_HTML.replace("__PWA_SHORT_NAME__", _html.escape(CHROME_PWA_SHORT_NAME, quote=True))

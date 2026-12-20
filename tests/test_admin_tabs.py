@@ -37,24 +37,11 @@ class TestAdminTabHierarchy:
         req_mapped_local.client.host = "::ffff:127.0.0.1"
         assert AdminManager.is_super_user(req_mapped_local) is True
 
-        # 3. Custom admin IP with IPv4-mapped prefix
-        test_ip = "192.168.1.99"
-        AdminManager.save_admin_ip_list([test_ip])
-        try:
-            req_custom_ipv4 = MagicMock()
-            req_custom_ipv4.client.host = test_ip
-            assert AdminManager.is_super_user(req_custom_ipv4) is True
-
-            req_custom_mapped = MagicMock()
-            req_custom_mapped.client.host = f"::ffff:{test_ip}"
-            assert AdminManager.is_super_user(req_custom_mapped) is True
-
-            # Unauthorized IP
-            req_unauth = MagicMock()
-            req_unauth.client.host = "192.168.1.200"
-            assert AdminManager.is_super_user(req_unauth) is False
-        finally:
-            AdminManager.save_admin_ip_list([])
+        # 3. 其他 IP 一律不認（手動 IP 白名單已移除，Spec 2026-11-23 第五輪）
+        for host in ("192.168.1.99", "::ffff:192.168.1.99", "10.0.0.8"):
+            req_other = MagicMock()
+            req_other.client.host = host
+            assert AdminManager.is_super_user(req_other) is False
 
     def test_minimax_admin_tab_components(self):
         """Ensures MiniMaxAdminTab instantiates base, comfy, and minimax specific components."""
@@ -68,7 +55,11 @@ class TestAdminTabHierarchy:
             assert tab.toggle_status_btn is not None
             assert tab.hw_dashboard_html is not None
             assert tab.devices_html is not None
-            assert tab.new_ip_input is not None
+            assert tab.new_device_input is not None
+            assert tab.add_device_btn is not None
+            assert tab.remove_device_dropdown is not None
+            assert tab.remove_device_btn is not None
+            assert tab.device_list_html is not None
 
             # ComfyUI components
             assert tab.free_vram_btn is not None
@@ -188,6 +179,79 @@ class TestAdminTabHierarchy:
             assert tab.refresh_status_btn is not None
             # Strata should not have ComfyUI specific VRAM purge button
             assert not hasattr(tab, "free_vram_btn")
+
+
+class TestAdminDeviceList:
+    """Spec 2026-11-23 第五輪：管理員只認「本機驗證 IP」與「手動加入的裝置 ID」。
+    名單存 outputs/admin_devices.json（純清單，conftest 已隔離到 tmp）；
+    沒有 IP 白名單、不讀舊 admin_ips.json。"""
+
+    def test_device_id_grants_admin_other_ips_never(self):
+        admin_local = MagicMock()
+        admin_local.client.host = "127.0.0.1"
+        phone = MagicMock()
+        phone.client.host = "10.0.0.5"
+
+        AdminManager.save_admin_device_list(["dev_alice"])
+        # 裝置命中：不需 IP 配對也是管理員
+        assert AdminManager.is_super_user(None, "dev_alice") is True
+        assert AdminManager.is_super_user(phone, "dev_alice") is True
+        assert AdminManager.is_super_user(phone, "dev_bob") is False
+        assert AdminManager.is_super_user(phone) is False
+        assert AdminManager.check_super_user_visibility(phone, "dev_alice")["visible"] is True
+        # 本機迴環照舊自動管理
+        assert AdminManager.is_super_user(admin_local, None) is True
+
+    def test_legacy_ip_file_is_ignored(self, isolated_test_env):
+        """舊 admin_ips.json 不讀不轉：裡面的 IP 與裝置都不生效。"""
+        import json, os
+        legacy = os.path.join(isolated_test_env["output_dir"], "admin_ips.json")
+        with open(legacy, "w", encoding="utf-8") as f:
+            json.dump({"ips": ["10.0.0.5"], "devices": ["dev_old"]}, f)
+        phone = MagicMock()
+        phone.client.host = "10.0.0.5"
+        assert AdminManager.load_admin_device_list() == []
+        assert AdminManager.is_super_user(phone) is False
+        assert AdminManager.is_super_user(phone, "dev_old") is False
+
+    def test_add_remove_device_flow(self):
+        admin = MagicMock()
+        admin.client.host = "127.0.0.1"
+        phone = MagicMock()
+        phone.client.host = "10.0.0.5"
+
+        # 非管理員呼叫端（他人 IP＋未授權裝置）不能加
+        _, _, msg = AdminManager.on_add_admin_device("dev_x", "dev_phone", request=phone)
+        assert "權限不足" in msg
+
+        html, rem_upd, msg = AdminManager.on_add_admin_device("dev_x", request=admin)
+        assert "已成功將裝置 ID 'dev_x' 加入管理員名單" in msg
+        assert AdminManager.load_admin_device_list() == ["dev_x"]
+        assert "dev_x" in html and "手動授權的管理員裝置 ID" in html
+        assert rem_upd["choices"] == ["dev_x"]
+
+        _, _, dup = AdminManager.on_add_admin_device("dev_x", request=admin)
+        assert "已在管理員名單中" in dup
+        _, _, bad = AdminManager.on_add_admin_device("bad id!!", request=admin)
+        assert "不是有效的裝置 ID" in bad
+        _, _, empty = AdminManager.on_add_admin_device("   ", request=admin)
+        assert "請輸入欲授權的裝置 ID" in empty
+
+        # 新加入的裝置自己也能管理名單（純靠裝置 ID）
+        _, _, msg2 = AdminManager.on_add_admin_device("dev_y", "dev_x", request=phone)
+        assert "已成功將裝置 ID 'dev_y'" in msg2
+
+        _, _, gone = AdminManager.on_remove_admin_device("dev_ghost", request=admin)
+        assert "不在管理員名單中" in gone
+        _, _, pick = AdminManager.on_remove_admin_device("", request=admin)
+        assert "請從選單中選取要移除的管理員裝置 ID" in pick
+
+        for dev in ("dev_x", "dev_y"):
+            _, _, rm = AdminManager.on_remove_admin_device(dev, request=admin)
+            assert f"已將裝置 ID '{dev}' 從管理員名單中移除" in rm
+        assert AdminManager.load_admin_device_list() == []
+        assert "無可移除的管理員裝置 ID" in AdminManager.get_admin_device_remove_choices()[0]
+        assert "目前尚未加入其他管理員裝置 ID" in AdminManager.build_admin_device_list_html()
 
 
 class TestDashboardSidebar:

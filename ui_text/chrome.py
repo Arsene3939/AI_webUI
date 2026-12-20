@@ -22,6 +22,11 @@ CHROME_PAGE_TITLE_STRATA = "💬 Strata LLM｜AI 影片工作平台"
 CHROME_PAGE_TITLE_COMFY_IMAGE = "🎨 圖片生成 (Anima)｜AI 影片工作平台"
 CHROME_PAGE_TITLE_COMFY_MSS = "🎵 音訊分離 (MSS)｜AI 影片工作平台"
 
+# ── 手機「安裝此應用程式」／加到主畫面（webapp/server.py 的 /manifest.json 與 <head>）──
+# name＝安裝對話框與應用程式清單；short_name＝桌面圖示底下那行字（太長會被截斷）
+CHROME_PWA_NAME = "AI 影片工作平台"
+CHROME_PWA_SHORT_NAME = "AI 工作平台"
+
 # ── header 橫幅（build_header_html）：外框、維護橫幅、裝置 ID 徽章 ──────
 # 外框 {} 依序：主標、內網 IP、埠號、裝置徽章字串、維護橫幅
 CHROME_HEADER_PAGE_HTML = """

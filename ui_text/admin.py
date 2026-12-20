@@ -33,13 +33,17 @@ ADMIN_SLIDER_MIN_RAM_LABEL = "最低可用記憶體 (RAM, GB)"
 ADMIN_SLIDER_MAX_GPU_LABEL = "GPU 使用率上限 (%)"
 ADMIN_SLIDER_MIN_VRAM_LABEL = "最低可用顯存 (VRAM, GB)"
 ADMIN_THRESHOLDS_SAVE_BTN = "💾 儲存門檻設定"
-ADMIN_SECTION_IPLIST_MD = "### 🛡️ 管理員名單設定"
-ADMIN_IPLIST_DESC_MD = "在下方輸入指定裝置的 IP 位址，加入後該裝置連線時即可直接操作管理員專屬功能。"
-ADMIN_IP_ADD_LABEL = "新增管理員 IP"
-ADMIN_IP_ADD_PLACEHOLDER = "請輸入欲授權的 IP 位址，例如 192.168.0.11..."
-ADMIN_IP_ADD_BTN = "➕ 加入名單"
-ADMIN_IP_REMOVE_LABEL = "選取欲移除的管理員 IP"
-ADMIN_IP_REMOVE_BTN = "🗑️ 移除此 IP"
+ADMIN_SECTION_DEVICE_LIST_MD = "### 🛡️ 管理員裝置名單"
+ADMIN_DEVICE_LIST_DESC_MD = (
+    "在本機電腦上開啟頁面自動擁有管理員權限；其他裝置一律以「裝置 ID」授權——"
+    "在下方貼上該裝置的裝置 ID（可在上方「目前連線裝置」表格或該裝置頁面上方的 ID 標籤查到），"
+    "加入後該裝置即可操作管理員專屬功能。"
+)
+ADMIN_DEVICE_ADD_LABEL = "新增管理員裝置 ID"
+ADMIN_DEVICE_ADD_PLACEHOLDER = "貼上欲授權的裝置 ID，例如 dev_a1b2c3..."
+ADMIN_DEVICE_ADD_BTN = "➕ 加入名單"
+ADMIN_DEVICE_REMOVE_LABEL = "選取欲移除的管理員裝置 ID"
+ADMIN_DEVICE_REMOVE_BTN = "🗑️ 移除此裝置 ID"
 ADMIN_SECTION_POWER_MD = "### 💻 電腦電源"
 ADMIN_POWER_DESC_MD = (
     "⚠️ 「電腦關機」會關閉這台執行 WebUI 與後端的實體電腦；"
@@ -122,17 +126,16 @@ ADMIN_TASK_MISSING_MSG = "⚠️ 找不到該任務紀錄"
 ADMIN_TASK_DELETED_MSG = "✅ 任務已成功刪除"
 ADMIN_CLEANED_MSG = "🧹 已清除 {} 個失敗或中斷的任務"
 ADMIN_NO_TASKS_PLACEHOLDER = "— 查無符合條件的任務 —"
-ADMIN_IP_REMOVE_PLACEHOLDER = "— 目前無可移除的管理員 IP —"
+ADMIN_DEVICE_REMOVE_PLACEHOLDER = "— 目前無可移除的管理員裝置 ID —"
 
-# ── 管理員 IP 名單：操作回傳訊息（{} 槽放使用者輸入的 IP）───────────────
-ADMIN_IP_EMPTY_MSG = "⚠️ 請輸入有效的 IP 位址"
-ADMIN_IP_BAD_FORMAT_MSG = "❌ '{}' 不是正確的 IP 格式 (例如 192.168.0.11)"
-ADMIN_IP_IS_LOCAL_MSG = "ℹ️ '{}' 本身已具有本機管理員權限，無需重複加入"
-ADMIN_IP_EXISTS_MSG = "ℹ️ IP '{}' 已在管理員名單中"
-ADMIN_IP_ADDED_MSG = "✅ 已成功將 IP '{}' 加入管理員名單"
-ADMIN_IP_PICK_MSG = "請從選單中選取要移除的管理員 IP"
-ADMIN_IP_NOT_IN_LIST_MSG = "⚠️ IP '{}' 不在自訂名單中"
-ADMIN_IP_REMOVED_MSG = "✅ 已將 IP '{}' 從管理員名單中移除"
+# ── 管理員裝置名單：操作回傳訊息（{} 槽放裝置 ID）──────────────────────
+ADMIN_DEV_EMPTY_MSG = "⚠️ 請輸入欲授權的裝置 ID"
+ADMIN_DEV_BAD_ID_MSG = "❌ '{}' 不是有效的裝置 ID（請從「目前連線裝置」表格複製，例如 dev_a1b2c3）"
+ADMIN_DEV_EXISTS_MSG = "ℹ️ 裝置 ID '{}' 已在管理員名單中"
+ADMIN_DEV_ADDED_MSG = "✅ 已成功將裝置 ID '{}' 加入管理員名單"
+ADMIN_DEV_PICK_MSG = "請從選單中選取要移除的管理員裝置 ID"
+ADMIN_DEV_NOT_IN_LIST_MSG = "⚠️ 裝置 ID '{}' 不在管理員名單中"
+ADMIN_DEV_REMOVED_MSG = "✅ 已將裝置 ID '{}' 從管理員名單中移除"
 
 # ── 電腦電源：關機排定／取消的回傳與 OS 倒數提示 ────────────────────────
 ADMIN_SHUTDOWN_OS_NOTICE = "AI WebUI 管理員發起的關機（{} 秒後），可在管理頁點「取消關機」中止"
@@ -159,18 +162,24 @@ ADMIN_BADGE_UPDATING_HTML = (
     '</div>'
 )
 
-# ── AdminManager HTML 建置器：管理員 IP 名單面板（{} 槽放內網 IP／chips）──
-ADMIN_IP_LOCAL_CHIPS_HTML = """
-        <span style="display: inline-block; background: #e0f2fe; color: #0369a1; padding: 4px 10px; border-radius: 6px; font-family: monospace; font-size: 0.88rem; font-weight: 600; margin: 3px;">127.0.0.1 (本機)</span>
-        <span style="display: inline-block; background: #e0f2fe; color: #0369a1; padding: 4px 10px; border-radius: 6px; font-family: monospace; font-size: 0.88rem; font-weight: 600; margin: 3px;">{0} (本機內網)</span>
-        """
-ADMIN_IP_NONE_CHIP_HTML = '<span style="color: #64748b; font-size: 0.88rem; margin-left: 6px;">(目前尚未加入其他管理員 IP)</span>'
-ADMIN_IP_CHIP_ADMIN_HTML = '<span style="display: inline-block; background: #ecfdf5; color: #047857; border: 1px solid #a7f3d0; padding: 4px 10px; border-radius: 6px; font-family: monospace; font-size: 0.88rem; font-weight: 600; margin: 3px;">{0}</span>'
-ADMIN_IP_LIST_HTML = """
+# ── AdminManager HTML 建置器：管理員裝置名單面板（{0}＝本機內網 IP；{1}＝裝置 chips）──
+_ADMIN_CHIP_STYLE = (
+    "display: inline-block; padding: 4px 10px; border-radius: 6px; font-family: monospace; "
+    "font-size: 0.88rem; font-weight: 600; margin: 3px; word-break: break-all;"
+)
+ADMIN_LOCAL_CHIPS_HTML = (
+    f'<span style="{_ADMIN_CHIP_STYLE} background: #e0f2fe; color: #0369a1;">127.0.0.1 (本機)</span>'
+    f'<span style="{_ADMIN_CHIP_STYLE} background: #e0f2fe; color: #0369a1;">{{0}} (本機內網)</span>'
+)
+ADMIN_DEVICE_CHIP_HTML = (
+    f'<span style="{_ADMIN_CHIP_STYLE} background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe;">💻 {{0}}</span>'
+)
+ADMIN_DEVICE_NONE_CHIP_HTML = '<span style="color: #64748b; font-size: 0.88rem; margin-left: 6px;">(目前尚未加入其他管理員裝置 ID)</span>'
+ADMIN_DEVICE_LIST_HTML = """
         <div style="background: #ffffff; border: 1.5px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; line-height: 1.8;">
             <div style="font-size: 0.85rem; color: #475569; font-weight: 600; margin-bottom: 6px;">固定本機權限：</div>
             <div>{0}</div>
-            <div style="font-size: 0.85rem; color: #475569; font-weight: 600; margin-top: 10px; margin-bottom: 6px;">手動授權的管理員名單：</div>
+            <div style="font-size: 0.85rem; color: #475569; font-weight: 600; margin-top: 10px; margin-bottom: 6px;">手動授權的管理員裝置 ID：</div>
             <div>{1}</div>
         </div>
         """
@@ -206,23 +215,3 @@ ADMIN_DEVICES_THEAD_HTML = (
     "                </tr>\n"
     "            </thead>"
 )
-
-# ── 任務詳細資料 Markdown（{} 依序：代碼/裝置/類型/狀態/訊息/時間/耗時/
-#    寬/高/種子/長度/檔名/提示詞）────────────────────────────────────────
-ADMIN_TASK_DETAIL_MD = """
-        ### 📜 任務詳細資料 (管理員檢視)
-        * **任務代碼**：`{0}`
-        * **所屬裝置**：`{1}`
-        * **任務類型**：`{2}`
-        * **當前狀態**：`{3}` ({4})
-        * **建立時間**：{5}
-        * **總耗時**：{6} 秒
-        * **解析度**：`{7} x {8}`
-        * **隨機種子**：`{9}`
-        * **影片長度**：`{10} 秒`
-        * **產出檔案**：`{11}`
-        * **提示詞**：
-        ```text
-        {12}
-        ```
-        """
