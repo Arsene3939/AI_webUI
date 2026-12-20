@@ -21,6 +21,9 @@ from ui_text import (
     COMFY_MSS_PLAYER_WAITING,
     COMFY_MSS_PLAYER_IDLE,
     COMFY_MSS_PLAYER_NO_INST,
+    COMFY_MSS_PLAYER_NO_VOCAL,
+    COMFY_MSS_HISTORY_PLAYER_IDLE,
+    COMFY_MSS_HISTORY_MISSING,
 )
 
 M1 = {"name": "becruily_deux", "kind": "catalog", "model_type": "mel_band_roformer",
@@ -409,7 +412,7 @@ class TestMssDownloadFilenames:
                  params={"source_filename": "song.wav", "inst_stem": "[Drums?]"})
         assert vw._mss_download_filename(t, "F:/outputs/mss_inst.mp3", "inst") == "[drums_] song.mp3"
 
-    def test_history_downloads_wired_to_refresh_select_and_delete(self, monkeypatch):
+    def test_history_mix_player_wired_to_refresh_select_and_delete(self, monkeypatch):
         vw = _wire(monkeypatch, scan=_models(M1))
         from core.session_context import SessionContext
         with gr.Blocks() as demo:
@@ -418,14 +421,197 @@ class TestMssDownloadFilenames:
             view.render(ctx)
             view.register_events(ctx)
 
-        dl_id = view.history_downloads._id
-        chained = [
+        assert not hasattr(view, "history_downloads")
+        preview_id = view.history_gallery.video_preview._id
+        wired = [
             fn for fn in demo.fns.values()
-            if dl_id in (getattr(fn, "outputs", []) or [])
-            or any(getattr(o, "_id", None) == dl_id for o in (getattr(fn, "outputs", []) or []))
+            if preview_id in (getattr(fn, "outputs", []) or [])
+            or any(getattr(o, "_id", None) == preview_id for o in (getattr(fn, "outputs", []) or []))
         ]
-        # refresh_btn / dropdown / delete_btn 各串接一次 .then 更新 history_downloads
-        assert len(chained) == 3
+        # refresh_btn / dropdown / delete_btn 各更新一次 history_gallery.video_preview（不再有重複下載區塊）
+        assert len(wired) == 3
+
+    def test_history_mix_player_dual_single_missing_and_lifecycle(self, monkeypatch, tmp_path):
+        from components.history_gallery import on_select_history_item, on_delete_history_item
+        vw = _wire(monkeypatch)
+        preview_fn = lambda task: vw.build_mss_player_html(task, check_exists=True)
+
+        vocal_a = tmp_path / "song_a_vocal.mp3"
+        inst_a = tmp_path / "song_a_inst.mp3"
+        vocal_b = tmp_path / "song_b_vocal.mp3"
+        inst_c = tmp_path / "song_c_inst.mp3"
+        for f in (vocal_a, inst_a, vocal_b, inst_c):
+            f.write_bytes(b"ID3")
+
+        def _mk(tid, paths, status="completed", dev="dev_mix_hist"):
+            t = task_manager.create_task(
+                task_type="MSS",
+                module="comfy_mss",
+                prompt=f"prompt {tid}",
+                params={"source_filename": f"{tid}.wav", "inst_stem": "Instrumental"},
+                device_id=dev,
+            )
+            t.status = status
+            t.output_paths = paths
+            t.video_path = paths[0] if paths else None
+            return t
+
+        t_dual = _mk("dual", [str(vocal_a), str(inst_a)])
+        t_vocal_only = _mk("vocal_only", [str(vocal_b)])
+        t_inst_only = _mk("inst_only", [str(tmp_path / "gone_vocal.mp3"), str(inst_c)])
+        t_missing = _mk("missing", [str(tmp_path / "gone1.mp3"), str(tmp_path / "gone2.mp3")])
+        t_failed = _mk("failed", [], status="failed")
+
+        # 雙軌：回傳混音播放器 + 單組雙軌下載連結
+        html_dual, info_dual = on_select_history_item(
+            t_dual.task_id, "dev_mix_hist",
+            missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=preview_fn,
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+        )
+        assert "data-mss-player" in html_dual
+        assert 'class="mss-mix"' in html_dual
+        assert html_dual.count('class="mss-dl"') == 1
+        assert 'download="[vocal] dual.mp3"' in html_dual
+        assert 'download="[inst] dual.mp3"' in html_dual
+        assert "dual" in info_dual
+
+        # 單軌（僅人聲）：退回 <audio> + 人聲下載 + 無伴奏提示
+        html_v, _ = on_select_history_item(
+            t_vocal_only.task_id, "dev_mix_hist",
+            missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=preview_fn,
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+        )
+        assert "data-mss-player" not in html_v
+        assert "<audio" in html_v
+        assert COMFY_MSS_PLAYER_NO_INST in html_v
+        assert 'download="[vocal] vocal_only.mp3"' in html_v
+        assert "[inst]" not in html_v
+
+        # 單軌（人聲遺失、僅存伴奏）：退回 <audio> + 保留 slot 1 的 [inst] 下載 + 無人聲提示
+        html_i, _ = on_select_history_item(
+            t_inst_only.task_id, "dev_mix_hist",
+            missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=preview_fn,
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+        )
+        assert "data-mss-player" not in html_i
+        assert "<audio" in html_i
+        assert COMFY_MSS_PLAYER_NO_VOCAL in html_i
+        assert 'download="[inst] inst_only.mp3"' in html_i
+        assert f"/api/comfy_mss/download/{t_inst_only.task_id}/1" in html_i
+        assert "[vocal]" not in html_i
+
+        # 兩軌皆缺檔：回到空白提示 + 缺檔訊息
+        html_m, info_m = on_select_history_item(
+            t_missing.task_id, "dev_mix_hist",
+            missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=preview_fn,
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+        )
+        assert html_m == COMFY_MSS_HISTORY_PLAYER_IDLE
+        assert info_m == COMFY_MSS_HISTORY_MISSING
+
+        # 未選取任務／失敗任務：不殘留舊播放器 HTML
+        html_empty, _ = on_select_history_item(
+            "", "dev_mix_hist",
+            missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=preview_fn,
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+        )
+        assert html_empty == COMFY_MSS_HISTORY_PLAYER_IDLE
+
+        html_fail, _ = on_select_history_item(
+            t_failed.task_id, "dev_mix_hist",
+            missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=preview_fn,
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+        )
+        assert html_fail == COMFY_MSS_HISTORY_PLAYER_IDLE
+
+        # 刪除後自動切回下一筆任務並更新播放器 HTML（不會殘留已刪除任務）
+        upd, next_html, _ = on_delete_history_item(
+            t_failed.task_id, "dev_mix_hist",
+            module="comfy_mss",
+            missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=preview_fn,
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+        )
+        assert upd["value"] != t_failed.task_id
+        assert next_html is not None
+
+        # 刪除所有任務後回到空白 idle 文案
+        for tid in (t_dual.task_id, t_vocal_only.task_id, t_inst_only.task_id, t_missing.task_id):
+            upd_last, last_html, _ = on_delete_history_item(
+                tid, "dev_mix_hist",
+                module="comfy_mss",
+                missing_msg=COMFY_MSS_HISTORY_MISSING,
+                preview_html_fn=preview_fn,
+                preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
+            )
+        assert upd_last["value"] == ""
+        assert last_html == COMFY_MSS_HISTORY_PLAYER_IDLE
+
+    def test_history_refresh_select_delete_handlers_sync_player(self, monkeypatch, tmp_path):
+        vw = _wire(monkeypatch, scan=_models(M1))
+        from core.session_context import SessionContext
+        vocal = tmp_path / "sync_vocal.mp3"
+        inst = tmp_path / "sync_inst.mp3"
+        vocal.write_bytes(b"ID3")
+        inst.write_bytes(b"ID3")
+
+        t = task_manager.create_task(
+            task_type="MSS",
+            module="comfy_mss",
+            prompt="sync test",
+            params={"source_filename": "sync.wav", "inst_stem": "Instrumental"},
+            device_id="dev_sync_hist",
+        )
+        t.status = "completed"
+        t.output_paths = [str(vocal), str(inst)]
+        t.video_path = str(vocal)
+
+        with gr.Blocks() as demo:
+            ctx = SessionContext().render()
+            view = vw.MssSeparationView()
+            view.render(ctx)
+            view.register_events(ctx)
+
+        preview_id = view.history_gallery.video_preview._id
+        by_name = {
+            getattr(fn.fn, "__name__", ""): fn.fn
+            for fn in demo.fns.values()
+            if preview_id in (getattr(fn, "outputs", []) or [])
+            or any(getattr(o, "_id", None) == preview_id for o in (getattr(fn, "outputs", []) or []))
+        }
+        assert {"handle_refresh", "handle_select", "handle_delete"} <= set(by_name)
+
+        # refresh 選中已完成雙軌任務 → 輸出混音播放器 HTML
+        _dd, ref_html, _info = by_name["handle_refresh"]("dev_sync_hist")
+        assert "data-mss-player" in ref_html and 'download="[vocal] sync.mp3"' in ref_html
+
+        # select 選中同一任務 → 輸出混音播放器 HTML
+        sel_html, _info = by_name["handle_select"](t.task_id, "dev_sync_hist")
+        assert "data-mss-player" in sel_html and 'download="[inst] sync.mp3"' in sel_html
+
+        # delete 移除最後一筆 → 回到空白 idle 文案
+        dd_after, del_html, _info = by_name["handle_delete"](t.task_id, "dev_sync_hist")
+        assert dd_after["value"] == ""
+        assert del_html == COMFY_MSS_HISTORY_PLAYER_IDLE
+
+    def test_mss_mix_player_js_multi_instance_guards(self):
+        from components.styles import CUSTOM_HEAD_JS
+        assert "activePlayers" in CUSTOM_HEAD_JS
+        assert "activePlaying" in CUSTOM_HEAD_JS
+        assert "attributeFilter" in CUSTOM_HEAD_JS
+        assert "removeEventListener" in CUSTOM_HEAD_JS
+        assert "isStale" in CUSTOM_HEAD_JS
+        assert "activePlaying.pause()" in CUSTOM_HEAD_JS
+        assert "function dispose()" in CUSTOM_HEAD_JS
+        assert "function syncPlayers()" in CUSTOM_HEAD_JS
+        assert "if (isStale()) { dispose(); return; }" in CUSTOM_HEAD_JS
+
 
 
 class TestChoiceLabels:
@@ -522,9 +708,11 @@ class TestComfyMssPageUI:
             assert view.output_player is not None and isinstance(view.output_player, gr.HTML)
             assert isinstance(view.shown_player, gr.State)
             assert view.output_player.value == COMFY_MSS_PLAYER_IDLE
-            # 紀錄簿：音訊預覽
+            # 紀錄簿：混音播放器（gr.HTML，取代單軌 gr.Audio）
             assert view.history_gallery.video_preview is not None
-            assert isinstance(view.history_gallery.video_preview, gr.Audio)
+            assert isinstance(view.history_gallery.video_preview, gr.HTML)
+            assert view.history_gallery.video_preview.value == COMFY_MSS_HISTORY_PLAYER_IDLE
+            assert not hasattr(view, "history_downloads")
             assert view.admin_tab.scan_btn is not None
 
     def test_page_wrapper_is_registered(self):
@@ -630,3 +818,161 @@ class TestComfyMssPageUI:
         task_escape.output_paths = [str(outside)]
         monkeypatch.setitem(global_tm._tasks, task_escape.task_id, task_escape)
         assert client.get(f"/api/comfy_mss/download/{task_escape.task_id}/0").status_code == 404
+
+    def test_custom_head_js_valid_syntax_and_preload_switch_behavior(self):
+        """使用 Node.js 驗證 CUSTOM_HEAD_JS 無語法錯誤，並實測預載就緒、播放與原地切歌停播。"""
+        import os
+        import re as _re
+        import shutil
+        import subprocess
+        import tempfile
+        from components.styles import CUSTOM_HEAD_JS
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            pytest.skip("node not installed")
+
+        scripts = _re.findall(r"<script>([\s\S]*?)</script>", CUSTOM_HEAD_JS)
+        assert scripts, "CUSTOM_HEAD_JS must contain a <script> block"
+        for script in scripts:
+            with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as f:
+                f.write(script)
+                js_path = f.name
+            try:
+                chk = subprocess.run([node_bin, "--check", js_path], capture_output=True, text=True)
+                assert chk.returncode == 0, f"JS syntax error: {chk.stderr}"
+            finally:
+                os.unlink(js_path)
+
+        harness = r"""
+const script = process.env.MSS_HEAD_SCRIPT;
+const m = script.match(/\(function \(\) \{\s*if \(window\.__mssPlayerBoot\)[\s\S]*?\}\)\(\);/);
+if (!m) throw new Error("MSS player IIFE not found");
+
+let observerCb = null;
+class FakeClassList {
+  constructor(init) { this.set = new Set(init || []); }
+  add(c) { this.set.add(c); }
+  remove(c) { this.set.delete(c); }
+  contains(c) { return this.set.has(c); }
+}
+class FakeEl {
+  constructor(attrs = {}) {
+    this.attrs = { ...attrs };
+    this.listeners = {};
+    this.isConnected = true;
+    this.textContent = "";
+    this.value = "50";
+    this.disabled = true;
+    this.classList = new FakeClassList(["mss-player", "mss-loading"]);
+    this.children = {};
+  }
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  hasAttribute(k) { return k in this.attrs; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  querySelector(sel) { return this.children[sel] || null; }
+  addEventListener(e, fn) { (this.listeners[e] = this.listeners[e] || []).push(fn); }
+  removeEventListener(e, fn) { this.listeners[e] = (this.listeners[e] || []).filter(f => f !== fn); }
+  dispatch(e) { (this.listeners[e] || []).slice().forEach(fn => fn()); }
+}
+
+const playBtn = new FakeEl();
+const seek = new FakeEl();
+const timeEl = new FakeEl();
+const mix = new FakeEl();
+const root = new FakeEl({
+  "data-mss-player": "",
+  "data-vocal-url": "/api/songA_v.flac",
+  "data-inst-url": "/api/songA_i.flac",
+});
+root.children = { ".mss-play": playBtn, ".mss-seek": seek, ".mss-time": timeEl, ".mss-mix": mix };
+
+const startedNodes = [];
+const fetchedUrls = [];
+const pendingResolvers = [];
+
+global.window = {};
+global.document = {
+  readyState: "complete",
+  body: {},
+  querySelectorAll(sel) {
+    return sel === "[data-mss-player]" && root.isConnected && root.hasAttribute("data-mss-player") ? [root] : [];
+  },
+};
+global.MutationObserver = class {
+  constructor(cb) { observerCb = cb; }
+  observe(target, opts) {
+    if (!opts.attributes) throw new Error("MutationObserver must observe attributes");
+  }
+};
+global.requestAnimationFrame = () => {};
+global.fetch = (url) => {
+  fetchedUrls.push(url);
+  return new Promise((resolve) => {
+    pendingResolvers.push(() => resolve({ ok: true, arrayBuffer: async () => new ArrayBuffer(8) }));
+  });
+};
+global.window.AudioContext = class {
+  constructor() { this.state = "suspended"; this.currentTime = 0; this.destination = {}; }
+  resume() { this.state = "running"; return Promise.resolve(); }
+  createGain() { return { gain: { setTargetAtTime() {} }, connect() {}, disconnect() {} }; }
+  decodeAudioData() { return Promise.resolve({ duration: 125 }); }
+  createBufferSource() {
+    const node = { stopped: false, connect() {}, start() { startedNodes.push(node); }, stop() { node.stopped = true; }, disconnect() {} };
+    return node;
+  }
+};
+
+eval(m[0]);
+
+(async () => {
+  // 1. On mount: immediately starts preloading Song A while controls remain disabled
+  if (!playBtn.disabled || !root.classList.contains("mss-loading")) {
+    throw new Error("Expected player to be disabled/loading before preload completes");
+  }
+  if (fetchedUrls.length !== 2) throw new Error("Expected immediate preload of 2 tracks, got " + fetchedUrls.length);
+
+  // Resolve Song A preload -> UI becomes ready with formatted duration
+  pendingResolvers.splice(0).forEach(fn => fn());
+  await new Promise(r => setTimeout(r, 20));
+  if (playBtn.disabled || root.classList.contains("mss-loading")) {
+    throw new Error("Expected player to become ready/enabled after preload");
+  }
+  if (!timeEl.textContent.includes("2:05")) throw new Error("Expected duration 2:05, got " + timeEl.textContent);
+
+  // 2. Click play -> awaits resume() Promise and starts Song A from cached buffers (no extra fetch)
+  playBtn.dispatch("click");
+  await new Promise(r => setTimeout(r, 10));
+  if (startedNodes.length !== 2) throw new Error("Expected immediate playback of 2 nodes, got " + startedNodes.length);
+  if (fetchedUrls.length !== 2) throw new Error("Expected no redundant fetch on play");
+
+  // 3. In-place Gradio DOM morph to Song B -> immediately stops Song A and enters loading for Song B
+  root.setAttribute("data-vocal-url", "/api/songB_v.flac");
+  root.setAttribute("data-inst-url", "/api/songB_i.flac");
+  observerCb();
+  if (!startedNodes[0].stopped || !startedNodes[1].stopped) {
+    throw new Error("Song A was not stopped on in-place track switch");
+  }
+  if (!playBtn.disabled || !root.classList.contains("mss-loading")) {
+    throw new Error("Expected loading state while preloading Song B");
+  }
+  if ((playBtn.listeners["click"] || []).length !== 1) {
+    throw new Error("Duplicate click listeners detected");
+  }
+
+  // Resolve Song B preload -> ready -> click play plays Song B
+  pendingResolvers.splice(0).forEach(fn => fn());
+  await new Promise(r => setTimeout(r, 20));
+  if (playBtn.disabled) throw new Error("Expected Song B ready after preload");
+  playBtn.dispatch("click");
+  await new Promise(r => setTimeout(r, 10));
+  if (startedNodes.length !== 4) throw new Error("Expected Song B playback nodes, got " + startedNodes.length);
+  if (!fetchedUrls.includes("/api/songB_v.flac") || !fetchedUrls.includes("/api/songB_i.flac")) {
+    throw new Error("Expected Song B URLs fetched");
+  }
+})();
+"""
+        env = dict(os.environ, MSS_HEAD_SCRIPT=scripts[0])
+        res = subprocess.run([node_bin, "-e", harness], env=env, capture_output=True, text=True)
+        assert res.returncode == 0, f"Node harness failed: {res.stderr}"
