@@ -3,6 +3,7 @@ ComfyUI API client for managing uploads, prompt submission, WebSocket progress,
 and output retrieval.
 """
 import os
+import hashlib
 import json
 import shutil
 import uuid
@@ -269,25 +270,66 @@ def stop_comfyui_backend(server_url: Optional[str] = None) -> Tuple[bool, str]:
         return False, BACKEND_STOP_FAIL_MSG
 
 
+_MAX_UPLOAD_FILENAME_BYTES = 240
+
+
+def _file_content_hash(file_path: str, length: int = 12) -> str:
+    """Computes a short SHA-256 hex digest of a file's contents in chunks."""
+    digest = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()[:length]
+
+
+def _build_hashed_upload_filename(
+    orig_filename: str,
+    content_hash: str,
+    max_bytes: int = _MAX_UPLOAD_FILENAME_BYTES,
+) -> str:
+    """Builds `{hash}_{orig_filename}` while keeping UTF-8 byte length within filesystem limits."""
+    prefix = f"{content_hash}_"
+    candidate = f"{prefix}{orig_filename}"
+    if len(candidate.encode("utf-8")) <= max_bytes:
+        return candidate
+
+    stem, ext = os.path.splitext(orig_filename)
+    ext_bytes = ext.encode("utf-8")
+    prefix_bytes = prefix.encode("utf-8")
+    if len(prefix_bytes) + len(ext_bytes) >= max_bytes:
+        # Pathological extension length: keep prefix + truncated raw name
+        budget = max(1, max_bytes - len(prefix_bytes))
+        return prefix + orig_filename.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+
+    stem_budget = max(0, max_bytes - len(prefix_bytes) - len(ext_bytes))
+    truncated_stem = stem.encode("utf-8")[:stem_budget].decode("utf-8", errors="ignore")
+    return f"{prefix}{truncated_stem}{ext}"
+
+
 def upload_media_file(file_path: str, server_url: Optional[str] = None) -> str:
-    """Uploads an image, video, or audio file to ComfyUI's input directory."""
+    """Uploads an image, video, or audio file to ComfyUI's input directory.
+    Prefixes the uploaded filename with a 12-char SHA-256 content hash so
+    same-name/different-content files never collide in ComfyUI's cache or queue,
+    while identical content still benefits from caching."""
     server_url = server_url or COMFY_SERVER_URL
     if not file_path or not os.path.exists(file_path):
         logger.error("Upload failed: file not found: %s", file_path)
         raise FileNotFoundError(BACKEND_MSG_FILE_MISSING.format(file_path))
 
-    filename = os.path.basename(file_path)
+    orig_filename = os.path.basename(file_path)
+    upload_filename = _build_hashed_upload_filename(orig_filename, _file_content_hash(file_path))
     file_size = os.path.getsize(file_path)
     url = f"{server_url}/upload/image"
-    logger.info("Uploading media file '%s' (%d bytes) to %s...", filename, file_size, url)
+    logger.info("Uploading media file '%s' as '%s' (%d bytes) to %s...",
+                orig_filename, upload_filename, file_size, url)
 
     with open(file_path, "rb") as f:
-        files = {"image": (filename, f)}
+        files = {"image": (upload_filename, f)}
         data = {"overwrite": "true", "type": "input"}
         response = requests.post(url, files=files, data=data, timeout=60)
         response.raise_for_status()
         result = response.json()
-        uploaded_name = result.get("name", filename)
+        uploaded_name = result.get("name", upload_filename)
         logger.info("Media file uploaded successfully as '%s'", uploaded_name)
         return uploaded_name
 

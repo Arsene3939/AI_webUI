@@ -600,3 +600,129 @@ class TestSerialDispatcher:
         while t_waiting.status != "completed" and time.time() < deadline:
             time.sleep(0.02)
         assert t_waiting.status == "completed"
+
+
+class TestModuleStageMessages:
+    """comfy_mss 任務在取樣／後處理／儲存／完成階段皆使用音訊文案而非影片文案。"""
+
+    def test_mss_stage_messages_use_audio_copy(self):
+        from task_manager.comfy_progress import stage_msg
+        from ui_text import (
+            COMFY_MSS_TASK_MSG_COMPLETED,
+            COMFY_MSS_TASK_MSG_COMPOSITING,
+            COMFY_MSS_TASK_MSG_SAMPLING_PLAIN,
+            COMFY_MSS_TASK_MSG_SAMPLING_PLAIN_ELAPSED,
+            COMFY_MSS_TASK_MSG_SAMPLING_STEPS,
+            COMFY_MSS_TASK_MSG_SAMPLING_STEPS_ELAPSED,
+            COMFY_MSS_TASK_MSG_SAVING,
+            TASK_MSG_COMPLETED,
+            TASK_MSG_COMPOSITING,
+            TASK_MSG_SAVING,
+        )
+
+        mss_task = Task("t_mss", "MSS", "sep", {}, module=Task.MODULE_COMFY_MSS)
+        assert stage_msg(mss_task, "compositing") == COMFY_MSS_TASK_MSG_COMPOSITING
+        assert "合成音訊" in stage_msg(mss_task, "compositing")
+        assert "合成影片" not in stage_msg(mss_task, "compositing")
+        assert stage_msg(mss_task, "saving") == COMFY_MSS_TASK_MSG_SAVING
+        assert stage_msg(mss_task, "completed") == COMFY_MSS_TASK_MSG_COMPLETED
+        assert stage_msg(mss_task, "sampling_steps") == COMFY_MSS_TASK_MSG_SAMPLING_STEPS
+        assert stage_msg(mss_task, "sampling_steps_elapsed") == COMFY_MSS_TASK_MSG_SAMPLING_STEPS_ELAPSED
+        assert stage_msg(mss_task, "sampling_plain") == COMFY_MSS_TASK_MSG_SAMPLING_PLAIN
+        assert stage_msg(mss_task, "sampling_plain_elapsed") == COMFY_MSS_TASK_MSG_SAMPLING_PLAIN_ELAPSED
+
+        # 影片模組維持原樣
+        vid_task = Task("t_vid", "I2V", "gen", {}, module=Task.MODULE_MINIMAX)
+        assert stage_msg(vid_task, "compositing") == TASK_MSG_COMPOSITING
+        assert stage_msg(vid_task, "saving") == TASK_MSG_SAVING
+        assert stage_msg(vid_task, "completed") == TASK_MSG_COMPLETED
+
+    def test_monitor_worker_sets_audio_postprocessing_and_completed_for_mss(self, monkeypatch, tmp_path):
+        import task_manager as tm_pkg
+        from task_manager.comfy_progress import monitor_worker
+
+        out_wav = tmp_path / "mss_vocal.wav"
+        out_wav.write_bytes(b"RIFF")
+
+        task = Task("t_mss_run", "MSS", "sep", {}, module=Task.MODULE_COMFY_MSS)
+        task.stage = "postprocessing"
+
+        monkeypatch.setattr(tm_pkg, "queue_prompt", lambda g, cid, url: "pid_mss")
+        monkeypatch.setattr(tm_pkg, "save_local_output", lambda p: str(out_wav))
+        monkeypatch.setattr("task_manager.comfy_progress.time.sleep", lambda _s: None)
+
+        seen_messages = []
+        poll_calls = {"n": 0}
+
+        class _Resp:
+            def __init__(self, payload):
+                self.status_code = 200
+                self._payload = payload
+
+            def json(self):
+                return self._payload
+
+        def fake_get(url, timeout=5):
+            if "/history/" in url:
+                poll_calls["n"] += 1
+                if poll_calls["n"] == 1:
+                    # 模擬 WebSocket 收到 pymss_save_audio 節點執行事件，進入 postprocessing
+                    task.stage = "postprocessing"
+                    return _Resp({})
+                seen_messages.append(task.message)
+                return _Resp({"pid_mss": {"outputs": {"95": {"saved_paths": [str(out_wav)]}}}})
+            return _Resp({"queue_running": [[0, "pid_mss"]], "queue_pending": []})
+
+        monkeypatch.setattr("task_manager.comfy_progress.requests.get", fake_get)
+        monitor_worker(task, {}, "http://127.0.0.1:8188", save=lambda: None)
+
+        assert any("後處理中：正在合成音訊" in m for m in seen_messages)
+        assert task.status == "completed"
+        assert "音訊分離完成" in task.message
+
+    def test_sync_task_with_server_uses_module_completed_message(self, monkeypatch, tmp_path):
+        """sync_task_with_server 搶先標記完成時，MSS 必須套用音訊完成文案並設 stage='completed'。"""
+        from task_manager.server_sync import sync_task_with_server
+        import task_manager as tm_pkg
+        from ui_text import COMFY_MSS_TASK_MSG_COMPLETED, TASK_MSG_COMPLETED
+
+        out_file = tmp_path / "out.flac"
+        out_file.write_bytes(b"fLaC")
+
+        class _FakeResp:
+            status_code = 200
+            def __init__(self, payload):
+                self._payload = payload
+            def json(self):
+                return self._payload
+
+        monkeypatch.setattr(
+            "task_manager.server_sync.requests.get",
+            lambda url, timeout=5: _FakeResp({
+                "pid_sync": {
+                    "outputs": {
+                        "1": {"audios": [{"filename": "out.flac", "subfolder": "", "type": "output"}]}
+                    }
+                }
+            }),
+        )
+        monkeypatch.setattr(tm_pkg, "download_output_file", lambda *a, **kw: str(out_file))
+
+        mss_task = Task("t_mss_sync", "MSS", "song.wav", {}, module=Task.MODULE_COMFY_MSS)
+        mss_task.prompt_id = "pid_sync"
+        mss_task.status = "running"
+        mss_task.elapsed = 12.0
+        sync_task_with_server(mss_task, server_url="http://127.0.0.1:8188")
+        assert mss_task.status == "completed"
+        assert mss_task.stage == "completed"
+        assert mss_task.message == COMFY_MSS_TASK_MSG_COMPLETED.format("12秒")
+        assert "影片" not in mss_task.message
+
+        vid_task = Task("t_vid_sync", "I2V", "clip", {}, module=Task.MODULE_MINIMAX)
+        vid_task.prompt_id = "pid_sync"
+        vid_task.status = "running"
+        vid_task.elapsed = 75.0
+        sync_task_with_server(vid_task, server_url="http://127.0.0.1:8188")
+        assert vid_task.status == "completed"
+        assert vid_task.stage == "completed"
+        assert vid_task.message == TASK_MSG_COMPLETED.format("1分15秒")

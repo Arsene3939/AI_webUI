@@ -58,6 +58,15 @@ COMFY_MSS_MSG_UPLOAD_FAILED = "❌ 音訊上傳失敗: {}"
 COMFY_MSS_MSG_MODEL_MISSING = "❌ 模型「{}」已不在就緒清單中（檔案可能被移走），請按重新掃描後確認"
 COMFY_MSS_MSG_STOPPED = "⚠️ 音訊分離任務已中斷"
 
+# 任務輪詢階段文案（task_manager/comfy_progress.py；區別於影片模組的「合成影片／儲存影片」）
+COMFY_MSS_TASK_MSG_SAMPLING_STEPS = "⚡ 音訊分離中: {}/{} 步"
+COMFY_MSS_TASK_MSG_SAMPLING_STEPS_ELAPSED = "⚡ 音訊分離中: {}/{} 步 (耗時 {})"
+COMFY_MSS_TASK_MSG_SAMPLING_PLAIN = "⚡ 音訊分離中..."
+COMFY_MSS_TASK_MSG_SAMPLING_PLAIN_ELAPSED = "⚡ 音訊分離中... (耗時 {})"
+COMFY_MSS_TASK_MSG_COMPOSITING = "⚡ 後處理中：正在合成音訊... (耗時 {})"
+COMFY_MSS_TASK_MSG_SAVING = "⚡ 後處理中：正在儲存音訊... (耗時 {})"
+COMFY_MSS_TASK_MSG_COMPLETED = "✅ 音訊分離完成！耗時 {}"
+
 # ── 分離紀錄分頁（音訊預覽版歷史元件）────────────────────────────────────────
 COMFY_MSS_TAB_HISTORY = "📜 分離紀錄"
 COMFY_MSS_HISTORY_PREVIEW_LABEL = "音訊播放"

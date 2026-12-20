@@ -19,16 +19,19 @@ ASGI assembly for the routed WebUI (Spec 2026-10-31, 方案A; spike-verified pat
 theme/css/head ride the mount calls — gradio applies them when serving each
 page's index (verified: mount params land in the served HTML).
 """
+import mimetypes
 import os
 from typing import Dict, List, Optional
 
 import gradio as gr
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.responses import FileResponse
 
 from config import OUTPUT_DIR
+from task_manager import Task, task_manager
+from task_manager.mss_naming import mss_download_filename
 from components.styles import CUSTOM_CSS, CUSTOM_HEAD_JS, FAVICON_HTML, PWA_THEME_COLOR
 from ui_text import CHROME_PWA_NAME, CHROME_PWA_SHORT_NAME
 from utils.app_icons import ICON_FILES, ensure_app_icons
@@ -130,6 +133,37 @@ def create_asgi_app(extra_allowed_paths: Optional[List[str]] = None) -> FastAPI:
             "icons": icons,
         }
         return JSONResponse(manifest, media_type="application/manifest+json")
+
+    @app.get("/api/comfy_mss/download/{task_id}/{track_idx}", include_in_schema=False)
+    def download_mss_track(task_id: str, track_idx: int):
+        """以 Content-Disposition: attachment 回傳帶前綴檔名的 MSS 音軌，避免瀏覽器忽略 <a download>。"""
+        if track_idx < 0:
+            raise HTTPException(status_code=404, detail="Invalid track index")
+        task = task_manager.get_task(task_id, module=Task.MODULE_COMFY_MSS)
+        if not task or task.status != "completed":
+            raise HTTPException(status_code=404, detail="Task not found")
+        raw_paths = list(task.output_paths or [])
+        if not raw_paths and task.video_path:
+            raw_paths = [task.video_path]
+        if track_idx >= len(raw_paths) or not raw_paths[track_idx]:
+            raise HTTPException(status_code=404, detail="Track not found")
+        abs_file = os.path.realpath(raw_paths[track_idx])
+        abs_out = os.path.realpath(OUTPUT_DIR)
+        try:
+            in_output_dir = os.path.commonpath([abs_out, abs_file]) == abs_out
+        except ValueError:
+            in_output_dir = False
+        if not in_output_dir or not os.path.isfile(abs_file):
+            raise HTTPException(status_code=404, detail="Output file not found")
+        track_kind = "vocal" if track_idx == 0 else ("inst" if track_idx == 1 else f"track{track_idx + 1}")
+        download_name = mss_download_filename(task, abs_file, track_kind)
+        mime_type, _ = mimetypes.guess_type(abs_file)
+        return FileResponse(
+            abs_file,
+            media_type=mime_type or "application/octet-stream",
+            filename=download_name,
+            content_disposition_type="attachment",
+        )
 
     if os.path.isdir(ASSETS_DIR):
         app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
