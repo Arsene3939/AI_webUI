@@ -3,7 +3,7 @@ History gallery UI component with device-isolated historical tasks, video player
 """
 import os
 import time
-from typing import List, Tuple, Optional
+from typing import Any, Callable, List, Tuple, Optional
 import gradio as gr
 from core.task_display import build_task_detail_html
 from task_manager import task_manager
@@ -59,21 +59,35 @@ def get_history_dropdown_choices(
     return choices
 
 
-def on_select_history_item(selected_task_id: str, device_id: Optional[str],
-                           missing_msg: Optional[str] = None) -> Tuple[Optional[str], str]:
-    """Loads media path and the detail-card HTML for the selected historical task.
-    `missing_msg`：輸出檔不存在時的提示（圖片/音訊頁傳自己的文案，預設＝影片原文案）。"""
+def on_select_history_item(
+    selected_task_id: str,
+    device_id: Optional[str],
+    missing_msg: Optional[str] = None,
+    preview_html_fn: Optional[Callable[[Any], str]] = None,
+    preview_empty_html: str = "",
+) -> Tuple[Optional[str], str]:
+    """Loads media path (or custom preview HTML) and the detail-card HTML for the selected historical task.
+    `missing_msg`：輸出檔不存在時的提示（圖片/音訊頁傳自己的文案，預設＝影片原文案）。
+    `preview_html_fn`：可選自訂預覽 HTML 產生器（例如 MSS 雙軌混音播放器）；有提供時
+    無任務／失敗／缺檔回傳 `preview_empty_html`，避免保留舊播放器畫面。"""
     missing_msg = missing_msg or TASK_HISTORY_VIDEO_MISSING
+    empty_preview = preview_empty_html if preview_html_fn is not None else None
     if not selected_task_id:
-        return None, TASK_HISTORY_SELECT_HINT
+        return empty_preview, TASK_HISTORY_SELECT_HINT
     task = task_manager.get_task(selected_task_id, device_id=device_id)
     if not task:
-        return None, missing_msg
+        return empty_preview, missing_msg
 
     # Failed/interrupted job: no media to show, but surface the record, its stop reason
     # and every parameter instead of pretending the entry doesn't exist (Spec 2026-10-31 task 2).
     if task.status in ("failed", "interrupted"):
-        return None, build_task_detail_html(task)
+        return empty_preview, build_task_detail_html(task)
+
+    if preview_html_fn is not None:
+        html_preview = preview_html_fn(task)
+        if not html_preview:
+            return empty_preview, missing_msg
+        return html_preview, build_task_detail_html(task)
 
     if not task.video_path or not os.path.exists(task.video_path):
         return None, missing_msg
@@ -87,25 +101,36 @@ def on_delete_history_item(
     task_type: Optional[str] = None,
     module: Optional[str] = None,
     missing_msg: Optional[str] = None,
+    preview_html_fn: Optional[Callable[[Any], str]] = None,
+    preview_empty_html: str = "",
 ):
     """Deletes the selected historical task, cleans up storage, and refreshes the gallery."""
+    empty_preview = preview_empty_html if preview_html_fn is not None else None
     if not selected_task_id:
         choices = get_history_dropdown_choices(device_id, task_type=task_type, module=module)
-        return gr.update(choices=choices), None, TASK_HISTORY_DEFAULT_INFO
+        return gr.update(choices=choices), empty_preview, TASK_HISTORY_DEFAULT_INFO
 
     task_manager.delete_task(selected_task_id, device_id=device_id)
     choices = get_history_dropdown_choices(device_id, task_type=task_type, module=module)
     new_value = choices[0][1] if choices and choices[0][1] else ""
 
     if new_value:
-        new_video, new_info = on_select_history_item(new_value, device_id, missing_msg=missing_msg)
+        new_video, new_info = on_select_history_item(
+            new_value,
+            device_id,
+            missing_msg=missing_msg,
+            preview_html_fn=preview_html_fn,
+            preview_empty_html=preview_empty_html,
+        )
         return gr.update(choices=choices, value=new_value), new_video, new_info
     else:
-        return gr.update(choices=choices, value=""), None, TASK_HISTORY_DEFAULT_INFO
+        return gr.update(choices=choices, value=""), empty_preview, TASK_HISTORY_DEFAULT_INFO
 
 
-def _make_preview_component(kind: str, label: str):
-    """依 output_kind 建立輸出預覽元件（影片／圖片／音訊）。"""
+def _make_preview_component(kind: str, label: str, empty_html: str = ""):
+    """依 output_kind 建立輸出預覽元件（影片／圖片／音訊／自訂 HTML）。"""
+    if kind == "html":
+        return gr.HTML(value=empty_html)
     if kind == "image":
         return gr.Image(label=label, type="filepath", interactive=False)
     if kind == "audio":
@@ -117,8 +142,10 @@ class HistoryGalleryComponent:
     """Encapsulates history gallery tab and events.
     `module` ("minimax"/"upscaler"/"comfy_image"/"comfy_mss") scopes the gallery to
     one module's tasks; `task_type` remains for single-type filtering/backward compatibility.
-    `output_kind`（"video"|"image"|"audio"，Spec 2026-11-21）決定預覽元件與
-    預覽標籤／缺檔文案（後兩者由呼叫端傳 ui_text 文案，預設＝原影片行為）。"""
+    `output_kind`（"video"|"image"|"audio"|"html"，Spec 2026-11-21）決定預覽元件與
+    預覽標籤／缺檔文案（後兩者由呼叫端傳 ui_text 文案，預設＝原影片行為）。
+    `preview_html_fn`：可選自訂預覽 HTML 產生器（如 /comfy_mss 雙軌混音播放器）；
+    傳入時預覽區自動改用 `gr.HTML` 取代單一媒體元件。"""
 
     def __init__(
         self,
@@ -127,12 +154,16 @@ class HistoryGalleryComponent:
         output_kind: str = "video",
         preview_label: Optional[str] = None,
         missing_msg: Optional[str] = None,
+        preview_html_fn: Optional[Callable[[Any], str]] = None,
+        preview_empty_html: str = "",
     ):
         self.task_type = task_type
         self.module = module
         self.output_kind = output_kind
         self.preview_label = preview_label or TASK_HISTORY_VIDEO_LABEL
         self.missing_msg = missing_msg or TASK_HISTORY_VIDEO_MISSING
+        self.preview_html_fn = preview_html_fn
+        self.preview_empty_html = preview_empty_html
         self.refresh_btn: Optional[gr.Button] = None
         self.dropdown: Optional[gr.Dropdown] = None
         self.delete_btn: Optional[gr.Button] = None
@@ -154,9 +185,12 @@ class HistoryGalleryComponent:
             )
             self.delete_btn = gr.Button(TASK_HISTORY_DELETE_BTN, variant="stop", scale=1)
 
+        preview_kind = "html" if self.preview_html_fn is not None else self.output_kind
         with gr.Row():
             with gr.Column(scale=1):
-                self.video_preview = _make_preview_component(self.output_kind, self.preview_label)
+                self.video_preview = _make_preview_component(
+                    preview_kind, self.preview_label, empty_html=self.preview_empty_html,
+                )
             with gr.Column(scale=1):
                 # gr.HTML（非 Markdown）：詳細資料卡自帶結構與 RWD 樣式，見 core/task_display
                 self.task_info = gr.HTML(TASK_HISTORY_DEFAULT_INFO)
@@ -164,13 +198,21 @@ class HistoryGalleryComponent:
 
     def register_events(self, device_id_state: gr.BrowserState):
         """Binds history dropdown selection, refresh, and delete handlers."""
+        empty_preview = self.preview_empty_html if self.preview_html_fn is not None else None
+
         def handle_refresh(device_id):
             choices = get_history_dropdown_choices(device_id, task_type=self.task_type, module=self.module)
             val = choices[0][1] if choices and choices[0][1] else ""
             if val:
-                vid, info = on_select_history_item(val, device_id, missing_msg=self.missing_msg)
+                vid, info = on_select_history_item(
+                    val,
+                    device_id,
+                    missing_msg=self.missing_msg,
+                    preview_html_fn=self.preview_html_fn,
+                    preview_empty_html=self.preview_empty_html,
+                )
                 return gr.update(choices=choices, value=val), vid, info
-            return gr.update(choices=choices, value=""), None, TASK_HISTORY_DEFAULT_INFO
+            return gr.update(choices=choices, value=""), empty_preview, TASK_HISTORY_DEFAULT_INFO
 
         refresh_evt = self.refresh_btn.click(
             handle_refresh,
@@ -179,7 +221,13 @@ class HistoryGalleryComponent:
         )
 
         def handle_select(selected_task_id, device_id):
-            return on_select_history_item(selected_task_id, device_id, missing_msg=self.missing_msg)
+            return on_select_history_item(
+                selected_task_id,
+                device_id,
+                missing_msg=self.missing_msg,
+                preview_html_fn=self.preview_html_fn,
+                preview_empty_html=self.preview_empty_html,
+            )
 
         select_evt = self.dropdown.change(
             handle_select,
@@ -189,8 +237,13 @@ class HistoryGalleryComponent:
 
         def handle_delete(selected_task_id, device_id):
             return on_delete_history_item(
-                selected_task_id, device_id,
-                task_type=self.task_type, module=self.module, missing_msg=self.missing_msg,
+                selected_task_id,
+                device_id,
+                task_type=self.task_type,
+                module=self.module,
+                missing_msg=self.missing_msg,
+                preview_html_fn=self.preview_html_fn,
+                preview_empty_html=self.preview_empty_html,
             )
 
         delete_evt = self.delete_btn.click(

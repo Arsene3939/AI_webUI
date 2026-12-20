@@ -401,6 +401,15 @@ a.dashboard-link.active {
     background: rgba(148, 163, 184, 0.12);
     cursor: pointer;
 }
+.mss-play:disabled {
+    cursor: wait;
+    opacity: 0.65;
+}
+.mss-player.mss-loading .mss-row,
+.mss-player.mss-loading .mss-mix-row,
+.mss-player.mss-loading .mss-mix-center {
+    opacity: 0.6;
+}
 .mss-seek { flex: 1; }
 .mss-time {
     font-variant-numeric: tabular-nums;
@@ -605,53 +614,149 @@ window.triggerEditId = function() {
    混音滑桿 p∈[0,1] → g_vocal=min(1,2(1-p))、g_inst=min(1,2p)——最左＝純人聲、
    最右＝純伴奏、正中間兩條 bus 都是 1，人聲＋伴奏疊加＝原曲。參考 muscriptor
    web/src/audio.ts 的雙 bus 設計；setTargetAtTime 讓播放中拖滑桿即時變換不-click。
-   AudioContext 第一次按播放才建立（瀏覽器 autoplay 政策）；AudioBuffer 依 URL 快取。 */
+   播放器掛載時即背景預載並解碼兩軌（AudioBuffer 依 URL 做 LRU 快取），就緒後解鎖 UI；按播放時 resume AudioContext 瞬間起播。 */
 (function () {
     if (window.__mssPlayerBoot) return;
     window.__mssPlayerBoot = true;
     var PLAY = "__PLAY_BTN__";
     var PAUSE = "__PAUSE_BTN__";
+    var LOADING = "__LOADING_BTN__";
+    var LOADING_TEXT = "__LOADING_TEXT__";
     var FAILED = "__FAILED__";
 
     var ctx = null;
     var cache = {};                                  // url -> Promise<AudioBuffer|null>
+    var cacheOrder = [];                             // LRU 順序（尾端為最近使用）
+    var MAX_CACHE = 8;
+    var activePlayers = [];                          // [{ root, isStale, pause, dispose }]
+    var activePlaying = null;                        // { root, pause }：同時只播放一組播放器（分離／歷史互不疊音）
     function ac() {
-        if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+        if (!ctx || ctx.state === "closed") {
+            ctx = new (window.AudioContext || window.webkitAudioContext)();
+        }
         return ctx;
     }
-    function decode(url) {
-        if (!cache[url]) {
-            cache[url] = fetch(url).then(function (r) {
-                if (!r.ok) throw new Error("HTTP " + r.status);
-                return r.arrayBuffer();
-            }).then(function (b) { return ac().decodeAudioData(b); }).catch(function () { return null; });
+    function removeFromOrder(u) {
+        var idx = cacheOrder.indexOf(u);
+        if (idx >= 0) cacheOrder.splice(idx, 1);
+    }
+    function touchCache(u) {
+        removeFromOrder(u);
+        cacheOrder.push(u);
+        while (cacheOrder.length > MAX_CACHE) {
+            var oldest = cacheOrder.shift();
+            if (oldest && oldest !== u) delete cache[oldest];
         }
-        return cache[url];
+    }
+    function decode(url) {
+        if (!url) return Promise.resolve(null);
+        if (cache[url]) {
+            touchCache(url);
+            return cache[url];
+        }
+        touchCache(url);
+        var p = fetch(url).then(function (r) {
+            if (!r.ok) throw new Error("HTTP " + r.status);
+            return r.arrayBuffer();
+        }).then(function (b) {
+            return ac().decodeAudioData(b);
+        }).catch(function (err) {
+            if (cache[url] === p) {
+                delete cache[url];
+                removeFromOrder(url);
+            }
+            if (typeof console !== "undefined" && console.warn) {
+                console.warn("[MSS Player] Audio decode failed:", url, err);
+            }
+            return null;
+        });
+        cache[url] = p;
+        return p;
     }
     function fmt(t) {
         if (!isFinite(t) || t < 0) t = 0;
         var m = Math.floor(t / 60), s = Math.floor(t % 60);
         return m + ":" + (s < 10 ? "0" : "") + s;
     }
+    function playerKey(root) {
+        return JSON.stringify([
+            root.getAttribute("data-vocal-url") || "",
+            root.getAttribute("data-inst-url") || "",
+        ]);
+    }
 
     function initPlayer(root) {
         if (root.__mssInit) return;                  // gradio 重渲染後 MutationObserver 會再掃到
         root.__mssInit = true;
-        var vocalUrl = root.getAttribute("data-vocal-url");
-        var instUrl = root.getAttribute("data-inst-url");
+        var vocalUrl = root.getAttribute("data-vocal-url") || "";
+        var instUrl = root.getAttribute("data-inst-url") || "";
+        var key = playerKey(root);
         var playBtn = root.querySelector(".mss-play");
         var seek = root.querySelector(".mss-seek");
         var timeEl = root.querySelector(".mss-time");
         var mix = root.querySelector(".mss-mix");
-        // gen：每次 play() 遞增；非同步載入／onended 回來時比對，過期的就忽略（快速播放/暫停/拖進度安全）
-        var st = { playing: false, offset: 0, duration: 0, t0: 0, gen: 0, nodes: [], gainV: null, gainI: null };
+        var boundListeners = [];
+        function bind(el, evt, fn) {
+            if (!el) return;
+            el.addEventListener(evt, fn);
+            boundListeners.push([el, evt, fn]);
+        }
+        // gen：每次 preload/play/pause/dispose 遞增；過期的非同步回調一律忽略
+        var st = {
+            ready: false,
+            loading: false,
+            playing: false,
+            disposed: false,
+            bufs: null,
+            offset: 0,
+            duration: 0,
+            t0: 0,
+            gen: 0,
+            nodes: [],
+            gainV: null,
+            gainI: null,
+        };
 
+        function isStale() {
+            return !root.isConnected || !root.hasAttribute("data-mss-player")
+                || playerKey(root) !== key
+                || root.querySelector(".mss-play") !== playBtn
+                || root.querySelector(".mss-seek") !== seek
+                || root.querySelector(".mss-mix") !== mix
+                || root.querySelector(".mss-time") !== timeEl;
+        }
+        function setControlsDisabled(flag) {
+            if (playBtn) playBtn.disabled = flag;
+            if (seek) seek.disabled = flag;
+            if (mix) mix.disabled = flag;
+        }
+        function setLoadingUI() {
+            if (root.classList) root.classList.add("mss-loading");
+            setControlsDisabled(true);
+            if (playBtn) playBtn.textContent = LOADING;
+            if (seek) seek.value = "0";
+            if (timeEl) timeEl.textContent = LOADING_TEXT;
+        }
+        function setReadyUI() {
+            if (root.classList) root.classList.remove("mss-loading");
+            setControlsDisabled(false);
+            if (playBtn) playBtn.textContent = st.playing ? PAUSE : PLAY;
+            if (seek) seek.value = String(Math.round(st.duration ? st.offset / st.duration * 1000 : 0));
+            if (timeEl) timeEl.textContent = fmt(st.offset) + " / " + fmt(st.duration);
+        }
+        function setFailedUI() {
+            if (root.classList) root.classList.remove("mss-loading");
+            if (playBtn) { playBtn.disabled = false; playBtn.textContent = PLAY; }
+            if (seek) seek.disabled = true;
+            if (mix) mix.disabled = true;
+            if (timeEl) timeEl.textContent = FAILED;
+        }
         function mixP() {
             var v = parseFloat(mix && mix.value);
             return isNaN(v) ? 0.5 : Math.min(1, Math.max(0, v / 100));
         }
         function applyMix() {
-            if (!st.gainV || !st.gainI) return;
+            if (st.disposed || !st.gainV || !st.gainI) return;
             var c = ac(), p = mixP();
             st.gainV.gain.setTargetAtTime(Math.min(1, 2 * (1 - p)), c.currentTime, 0.02);
             st.gainI.gain.setTargetAtTime(Math.min(1, 2 * p), c.currentTime, 0.02);
@@ -666,31 +771,58 @@ window.triggerEditId = function() {
             if (st.gainI) { try { st.gainI.disconnect(); } catch (e) {} }
             st.gainV = st.gainI = null;
         }
+        function clearActive() {
+            if (activePlaying && activePlaying.root === root) activePlaying = null;
+        }
         function setPlayingUI() {
             if (playBtn) playBtn.textContent = st.playing ? PAUSE : PLAY;
         }
         function curTime() {
             return st.playing ? st.offset + (ac().currentTime - st.t0) : st.offset;
         }
+        function dispose() {
+            if (st.disposed) return;
+            st.disposed = true;
+            st.gen++;                                // 作廢還在載入中的 preload/play
+            st.playing = false;
+            st.loading = false;
+            st.ready = false;
+            st.bufs = null;
+            clearActive();
+            cleanup();
+            for (var i = 0; i < boundListeners.length; i++) {
+                var item = boundListeners[i];
+                try { item[0].removeEventListener(item[1], item[2]); } catch (e) {}
+            }
+            boundListeners = [];
+            root.__mssInit = false;
+        }
         function finish() {
+            if (st.disposed) return;
             st.playing = false;
             st.offset = 0;
+            clearActive();
             cleanup();
             setPlayingUI();
             if (seek) seek.value = "0";
             if (timeEl) timeEl.textContent = "0:00 / " + fmt(st.duration);
         }
         function pause() {
+            if (st.disposed) return;
             st.gen++;                                // 作廢還在載入中的 play()
+            st.loading = false;
             st.offset = curTime();
             st.playing = false;
+            clearActive();
             cleanup();
             setPlayingUI();
         }
+        var ctrl = { root: root, isStale: isStale, pause: pause, dispose: dispose };
+        activePlayers.push(ctrl);
+
         function tick() {
-            if (!root.isConnected) {                 // gradio 已換掉这块 markup → 無聲收尾
-                st.playing = false;
-                cleanup();
+            if (st.disposed || isStale()) {          // gradio 已移除或原地換歌 → 立即無聲收尾
+                dispose();
                 return;
             }
             if (!st.playing) return;
@@ -700,27 +832,22 @@ window.triggerEditId = function() {
             if (timeEl) timeEl.textContent = fmt(cur) + " / " + fmt(st.duration);
             requestAnimationFrame(tick);
         }
-        function play() {
-            var gen = ++st.gen;
+        function startPlayback(bufs, gen) {
+            if (isStale()) { dispose(); return; }
+            if (st.disposed || gen !== st.gen) return;
             var c = ac();
             cleanup();
-            c.resume();
-            var gV = c.createGain(), gI = c.createGain();
-            gV.connect(c.destination);
-            gI.connect(c.destination);
-            st.gainV = gV;
-            st.gainI = gI;
-            applyMix();
-            Promise.all([decode(vocalUrl), instUrl ? decode(instUrl) : Promise.resolve(null)])
-            .then(function (bufs) {
-                if (gen !== st.gen) return;          // 載入期間被按掉（pause/seek 換 gen）
-                if (!bufs[0] && !bufs[1]) {
-                    st.playing = false;
-                    setPlayingUI();
-                    cleanup();
-                    if (timeEl) timeEl.textContent = FAILED;
-                    return;
-                }
+            activePlaying = ctrl;
+
+            function beginNodes() {
+                if (isStale()) { dispose(); return; }
+                if (st.disposed || gen !== st.gen) return;
+                var gV = c.createGain(), gI = c.createGain();
+                gV.connect(c.destination);
+                gI.connect(c.destination);
+                st.gainV = gV;
+                st.gainI = gI;
+                applyMix();
                 st.duration = Math.max(bufs[0] ? bufs[0].duration : 0, bufs[1] ? bufs[1].duration : 0);
                 var off = Math.min(st.offset, st.duration);
                 st.offset = off;
@@ -735,7 +862,7 @@ window.triggerEditId = function() {
                     src.connect(k === 0 ? gV : gI);
                     src.onended = (function (mySrc) {
                         return function () {
-                            if (gen !== st.gen || !st.playing) return;
+                            if (st.disposed || gen !== st.gen || !st.playing) return;
                             var idx = st.nodes.indexOf(mySrc);
                             if (idx >= 0) st.nodes.splice(idx, 1);
                             if (!st.nodes.length) finish();
@@ -745,29 +872,101 @@ window.triggerEditId = function() {
                     st.nodes.push(src);
                 }
                 requestAnimationFrame(tick);
+            }
+
+            var resumeP = (c.state === "suspended" && typeof c.resume === "function") ? c.resume() : null;
+            if (resumeP && typeof resumeP.then === "function") {
+                resumeP.then(beginNodes, function (err) {
+                    if (st.disposed || gen !== st.gen) return;
+                    if (typeof console !== "undefined" && console.warn) {
+                        console.warn("[MSS Player] AudioContext resume failed:", err);
+                    }
+                    st.playing = false;
+                    clearActive();
+                    cleanup();
+                    setPlayingUI();
+                });
+            } else {
+                beginNodes();
+            }
+        }
+        function preload(autoPlay) {
+            if (st.disposed || isStale()) { dispose(); return; }
+            var gen = ++st.gen;
+            st.loading = true;
+            st.ready = false;
+            setLoadingUI();
+            Promise.all([decode(vocalUrl), instUrl ? decode(instUrl) : Promise.resolve(null)])
+            .then(function (bufs) {
+                if (isStale()) { dispose(); return; }
+                if (st.disposed || gen !== st.gen) return;
+                st.loading = false;
+                var missingVocal = vocalUrl && !bufs[0];
+                var missingInst = instUrl && !bufs[1];
+                if ((!bufs[0] && !bufs[1]) || missingVocal || missingInst) {
+                    st.bufs = null;
+                    st.ready = false;
+                    clearActive();
+                    cleanup();
+                    setFailedUI();
+                    return;
+                }
+                st.bufs = bufs;
+                st.duration = Math.max(bufs[0] ? bufs[0].duration : 0, bufs[1] ? bufs[1].duration : 0);
+                st.ready = true;
+                setReadyUI();
+                if (autoPlay) startPlayback(bufs, gen);
             });
         }
+        function play() {
+            if (st.disposed || isStale()) { dispose(); return; }
+            if (st.loading) return;
+            if (activePlaying && activePlaying.root !== root) {
+                activePlaying.pause();
+            }
+            if (!st.ready || !st.bufs) {
+                preload(true);
+                return;
+            }
+            var gen = ++st.gen;
+            startPlayback(st.bufs, gen);
+        }
 
-        if (playBtn) playBtn.addEventListener("click", function () {
+        bind(playBtn, "click", function () {
+            if (st.disposed || isStale()) { syncPlayers(); return; }
+            if (st.loading) return;
             if (st.playing) pause(); else play();
         });
-        if (seek) seek.addEventListener("input", function () {
-            if (!st.duration) return;                // 還沒載好：進度條不動
+        bind(seek, "input", function () {
+            if (st.disposed || isStale() || !st.ready || !st.duration) return;
             var frac = Math.min(1, Math.max(0, (parseFloat(seek.value) || 0) / 1000));
             st.offset = frac * st.duration;
             if (st.playing) { play(); }              // 從新位置重來（play 會 bump gen 停掉舊來源）
             else if (timeEl) timeEl.textContent = fmt(st.offset) + " / " + fmt(st.duration);
         });
-        if (mix) mix.addEventListener("input", applyMix);
+        bind(mix, "input", applyMix);
+        // 初始化即開始預載兩軌音訊，解碼就緒後才解鎖 UI 呈現 Ready
+        preload(false);
     }
 
-    function scanAndInit() {
+    function syncPlayers() {
+        for (var j = activePlayers.length - 1; j >= 0; j--) {
+            if (activePlayers[j].isStale()) {
+                activePlayers[j].dispose();
+                activePlayers.splice(j, 1);
+            }
+        }
         var nodes = document.querySelectorAll("[data-mss-player]");
         for (var i = 0; i < nodes.length; i++) initPlayer(nodes[i]);
     }
     function boot() {
-        scanAndInit();
-        new MutationObserver(scanAndInit).observe(document.body, { childList: true, subtree: true });
+        syncPlayers();
+        new MutationObserver(syncPlayers).observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ["data-mss-player", "data-vocal-url", "data-inst-url"],
+        });
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
     else boot();
@@ -778,11 +977,19 @@ window.triggerEditId = function() {
 
 # 播放器按鈕／錯誤文字由 ui_text 提供（站體使用者文字統一來源）：
 # 用 token 替換而非 % 格式化，JS 內文的 % 不會相沖。
-from ui_text import COMFY_MSS_PLAY_BTN, COMFY_MSS_PAUSE_BTN, COMFY_MSS_PLAYER_FAILED
+from ui_text import (
+    COMFY_MSS_PLAY_BTN,
+    COMFY_MSS_PAUSE_BTN,
+    COMFY_MSS_LOADING_BTN,
+    COMFY_MSS_PLAYER_LOADING,
+    COMFY_MSS_PLAYER_FAILED,
+)
 CUSTOM_HEAD_JS = (
     CUSTOM_HEAD_JS
     .replace("__PLAY_BTN__", COMFY_MSS_PLAY_BTN)
     .replace("__PAUSE_BTN__", COMFY_MSS_PAUSE_BTN)
+    .replace("__LOADING_BTN__", COMFY_MSS_LOADING_BTN)
+    .replace("__LOADING_TEXT__", COMFY_MSS_PLAYER_LOADING)
     .replace("__FAILED__", COMFY_MSS_PLAYER_FAILED)
 )
 

@@ -42,9 +42,12 @@ COMFY_MSS_DL_VOCAL = "⬇ 人聲軌"
 COMFY_MSS_DL_INST = "⬇ 伴奏軌"
 COMFY_MSS_PLAY_BTN = "▶"
 COMFY_MSS_PAUSE_BTN = "⏸"
+COMFY_MSS_LOADING_BTN = "⏳"
+COMFY_MSS_PLAYER_LOADING = "⏳ 正在載入音軌…"
 COMFY_MSS_PLAYER_WAITING = "⏳ 分離中…完成後這裡會出現人聲/伴奏混音播放器"
 COMFY_MSS_PLAYER_IDLE = "完成後這裡會出現人聲/伴奏混音播放器"
 COMFY_MSS_PLAYER_NO_INST = "此模型組合只輸出了人聲軌（沒有伴奏軌），僅能播放人聲。"
+COMFY_MSS_PLAYER_NO_VOCAL = "此任務只保留了伴奏軌（找不到人聲軌），僅能播放伴奏。"
 COMFY_MSS_PLAYER_FAILED = "🔌 瀏覽器無法載入音訊（檔案可能被移除或後端重新啟動過）"
 COMFY_MSS_MODELS_NOT_READY = "⚠️ 目前沒有已下載完成的分離模型，請先下載模型或使用管理頁查看模型目錄"
 
@@ -67,9 +70,10 @@ COMFY_MSS_TASK_MSG_COMPOSITING = "⚡ 後處理中：正在合成音訊... (耗�
 COMFY_MSS_TASK_MSG_SAVING = "⚡ 後處理中：正在儲存音訊... (耗時 {})"
 COMFY_MSS_TASK_MSG_COMPLETED = "✅ 音訊分離完成！耗時 {}"
 
-# ── 分離紀錄分頁（音訊預覽版歷史元件）────────────────────────────────────────
+# ── 分離紀錄分頁（混音預覽版歷史元件）────────────────────────────────────────
 COMFY_MSS_TAB_HISTORY = "📜 分離紀錄"
 COMFY_MSS_HISTORY_PREVIEW_LABEL = "音訊播放"
+COMFY_MSS_HISTORY_PLAYER_IDLE = "選取上方下拉清單中的已完成任務後，這裡會出現人聲/伴奏混音播放器"
 COMFY_MSS_HISTORY_MISSING = "⚠️ 找不到該音訊檔案"
 
 # ── 管理分頁 ────────────────────────────────────────────────────────────────

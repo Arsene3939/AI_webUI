@@ -64,6 +64,7 @@ from ui_text import (
     COMFY_MSS_MODELS_NOT_READY,
     COMFY_MSS_TAB_HISTORY,
     COMFY_MSS_HISTORY_PREVIEW_LABEL,
+    COMFY_MSS_HISTORY_PLAYER_IDLE,
     COMFY_MSS_HISTORY_MISSING,
     COMFY_MSS_MSG_SERVER_UPDATING,
     COMFY_MSS_MSG_NO_AUDIO,
@@ -82,9 +83,12 @@ from ui_text import (
     COMFY_MSS_DL_VOCAL,
     COMFY_MSS_DL_INST,
     COMFY_MSS_PLAY_BTN,
+    COMFY_MSS_LOADING_BTN,
+    COMFY_MSS_PLAYER_LOADING,
     COMFY_MSS_PLAYER_WAITING,
     COMFY_MSS_PLAYER_IDLE,
     COMFY_MSS_PLAYER_NO_INST,
+    COMFY_MSS_PLAYER_NO_VOCAL,
 )
 
 logger = get_logger("ComfyMssView")
@@ -181,16 +185,37 @@ def build_mss_history_downloads_html(selected_task_id: str, device_id: Optional[
     return _build_mss_download_links_html(task, vocal_path, inst_path)
 
 
-def build_mss_player_html(task: Task) -> str:
-    """完成任務 → 混音播放器 HTML（人聲＋伴奏）；只有單軌時退回純 <audio>。"""
-    paths = [p for p in (task.output_paths or []) if p] or ([task.video_path] if task.video_path else [])
-    if not paths:
-        return _html.escape("")
-    vocal_path = paths[0]
-    inst_path = paths[1] if len(paths) > 1 else None
+def build_mss_player_html(task: Task, *, check_exists: bool = False) -> str:
+    """完成任務 → 混音播放器 HTML（人聲＋伴奏）；只有單軌時退回純 <audio>。
+    `check_exists=True` 時（歷史紀錄頁籤）會逐軌檢查檔案是否仍在硬碟上，保留軌位語意。"""
+    raw_paths = list(task.output_paths or [])
+    if not raw_paths and task.video_path:
+        raw_paths = [task.video_path]
+
+    def _valid(idx: int) -> Optional[str]:
+        if idx >= len(raw_paths) or not raw_paths[idx]:
+            return None
+        p = raw_paths[idx]
+        if check_exists and not os.path.exists(p):
+            return None
+        return p
+
+    vocal_path = _valid(0)
+    inst_path = _valid(1)
+    if not vocal_path and not inst_path:
+        return ""
+    links = _build_mss_download_links_html(task, vocal_path, inst_path)
+    if not vocal_path and inst_path:
+        inst_url = _mss_file_url(inst_path)
+        return (
+            '<div class="mss-player mss-single">'
+            f'<div class="mss-player-title">{_html.escape(COMFY_MSS_PLAYER_TITLE)}</div>'
+            f'<audio controls controlslist="nodownload" preload="metadata" src="{inst_url}" style="width:100%"></audio>'
+            f'{links}<div class="mss-hint">{_html.escape(COMFY_MSS_PLAYER_NO_VOCAL)}</div>'
+            "</div>"
+        )
     vocal_url = _mss_file_url(vocal_path)
     inst_url = _mss_file_url(inst_path) if inst_path else ""
-    links = _build_mss_download_links_html(task, vocal_path, inst_path)
     if not inst_url:
         return (
             '<div class="mss-player mss-single">'
@@ -200,16 +225,16 @@ def build_mss_player_html(task: Task) -> str:
             "</div>"
         )
     return (
-        f'<div class="mss-player" data-mss-player data-vocal-url="{vocal_url}" data-inst-url="{inst_url}">'
+        f'<div class="mss-player mss-loading" data-mss-player data-vocal-url="{vocal_url}" data-inst-url="{inst_url}">'
         f'<div class="mss-player-title">{_html.escape(COMFY_MSS_PLAYER_TITLE)}</div>'
         '<div class="mss-row">'
-        f'<button type="button" class="mss-play">{COMFY_MSS_PLAY_BTN}</button>'
-        '<input type="range" class="mss-seek" min="0" max="1000" step="1" value="0">'
-        '<span class="mss-time">0:00 / 0:00</span>'
+        f'<button type="button" class="mss-play" disabled>{_html.escape(COMFY_MSS_LOADING_BTN)}</button>'
+        '<input type="range" class="mss-seek" min="0" max="1000" step="1" value="0" disabled>'
+        f'<span class="mss-time">{_html.escape(COMFY_MSS_PLAYER_LOADING)}</span>'
         "</div>"
         '<div class="mss-mix-row">'
         f'<span class="mss-mix-side">{_html.escape(COMFY_MSS_MIX_LEFT)}</span>'
-        '<input type="range" class="mss-mix" min="0" max="100" value="50">'
+        '<input type="range" class="mss-mix" min="0" max="100" value="50" disabled>'
         f'<span class="mss-mix-side">{_html.escape(COMFY_MSS_MIX_RIGHT)}</span>'
         "</div>"
         f'<div class="mss-mix-center">⬅ {_html.escape(COMFY_MSS_MIX_CENTER)} ➡</div>'
@@ -365,8 +390,9 @@ class MssSeparationView(ComfyUIBaseView):
             output_kind="audio",
             preview_label=COMFY_MSS_HISTORY_PREVIEW_LABEL,
             missing_msg=COMFY_MSS_HISTORY_MISSING,
+            preview_html_fn=lambda task: build_mss_player_html(task, check_exists=True),
+            preview_empty_html=COMFY_MSS_HISTORY_PLAYER_IDLE,
         )
-        self.history_downloads: Optional[gr.HTML] = None
         self.admin_tab = ComfyMssAdminTab()
 
     @staticmethod
@@ -474,7 +500,6 @@ class MssSeparationView(ComfyUIBaseView):
 
                 with gr.Tab(COMFY_MSS_TAB_HISTORY):
                     self.history_gallery.render()
-                    self.history_downloads = gr.HTML("")
 
                 self.admin_tab.render(session_ctx)
         return self.container
@@ -699,12 +724,5 @@ class MssSeparationView(ComfyUIBaseView):
                 outputs=[self.model_group],
             )
 
-        refresh_evt, select_evt, delete_evt = self.history_gallery.register_events(session_ctx.device_id_state)
-        if self.history_gallery.dropdown is not None and self.history_downloads is not None:
-            for evt in (refresh_evt, select_evt, delete_evt):
-                evt.then(
-                    build_mss_history_downloads_html,
-                    inputs=[self.history_gallery.dropdown, session_ctx.device_id_state],
-                    outputs=[self.history_downloads],
-                )
+        self.history_gallery.register_events(session_ctx.device_id_state)
         self.admin_tab.register_events(session_ctx)
