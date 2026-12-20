@@ -2,6 +2,8 @@
 Administrator authorization, admin device-ID list management,
 and backend maintenance supervisor.
 """
+import hmac
+import html as _html
 import os
 import re
 import json
@@ -109,7 +111,7 @@ logger = get_logger("AdminManager")
 ADMIN_DEVICES_FILE = os.path.join(OUTPUT_DIR, "admin_devices.json")
 _admin_devices_lock = threading.Lock()
 # 裝置 ID 格式（瀏覽器產生的是 dev_xxxxxx；容錯讓手輸的英數字底線連字號也能用）
-_DEVICE_ID_RE = re.compile(r"[\w\-]{1,64}")
+_DEVICE_ID_RE = re.compile(r"[A-Za-z0-9_\-]{1,64}")
 
 
 class AdminManager:
@@ -159,7 +161,7 @@ class AdminManager:
     @classmethod
     def get_local_ip_set(cls) -> set:
         """本機驗證 IP：迴環＋本機網卡 IP（請求從這台電腦自己發出時的來源位址）。"""
-        ips = {"127.0.0.1", "::1", "localhost", "testclient"}
+        ips = {"127.0.0.1", "::1"}
         try:
             hostname = socket.gethostname()
             for ip in socket.gethostbyname_ex(hostname)[2]:
@@ -175,10 +177,12 @@ class AdminManager:
     @classmethod
     def is_super_user(cls, request: Optional[gr.Request] = None,
                       device_id: Optional[str] = None) -> bool:
-        # 1. 手動授權的裝置 ID：瀏覽器帶入的 BrowserState 命中即管理員
+        # 1. 手動授權的裝置 ID：格式合法且以常數時間比對命中名單即管理員
         dev = str(device_id or "").strip()
-        if dev and dev in cls.load_admin_device_list():
-            return True
+        if dev and _DEVICE_ID_RE.fullmatch(dev):
+            for allowed_dev in cls.load_admin_device_list():
+                if hmac.compare_digest(dev.encode("utf-8"), allowed_dev.encode("utf-8")):
+                    return True
 
         # 2. 本機驗證 IP（迴環／本機網卡）；其他 IP 一律不認
         if request is None:
@@ -212,8 +216,8 @@ class AdminManager:
     @classmethod
     def build_admin_device_list_html(cls) -> str:
         devices = cls.load_admin_device_list()
-        local_chips = ADMIN_LOCAL_CHIPS_HTML.format(get_lan_ip())
-        chips = "".join(ADMIN_DEVICE_CHIP_HTML.format(dev) for dev in devices)
+        local_chips = ADMIN_LOCAL_CHIPS_HTML.format(_html.escape(str(get_lan_ip()), quote=True))
+        chips = "".join(ADMIN_DEVICE_CHIP_HTML.format(_html.escape(str(dev), quote=True)) for dev in devices)
         return ADMIN_DEVICE_LIST_HTML.format(local_chips, chips or ADMIN_DEVICE_NONE_CHIP_HTML)
 
     @classmethod
@@ -232,7 +236,7 @@ class AdminManager:
             return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_EMPTY_MSG
 
         if not _DEVICE_ID_RE.fullmatch(dev_clean):
-            return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_BAD_ID_MSG.format(dev_clean)
+            return cls.build_admin_device_list_html(), gr.update(choices=cls.get_admin_device_remove_choices()), ADMIN_DEV_BAD_ID_MSG.format(_html.escape(dev_clean, quote=True))
 
         current = cls.load_admin_device_list()
         if dev_clean in current:
@@ -354,7 +358,7 @@ class AdminManager:
         running_html = ""
         if running:
             p_id = running[0][1] if len(running[0]) > 1 else str(running[0])
-            running_html = ADMIN_QUEUE_RUNNING_HTML.format(p_id)
+            running_html = ADMIN_QUEUE_RUNNING_HTML.format(_html.escape(str(p_id), quote=True))
         else:
             running_html = ADMIN_QUEUE_IDLE_HTML
 
@@ -363,7 +367,7 @@ class AdminManager:
             items = []
             for idx, item in enumerate(pending, 1):
                 pid = item[1] if len(item) > 1 else str(item)
-                items.append(f"<li>#{idx} - <code>{pid}</code></li>")
+                items.append(f"<li>#{idx} - <code>{_html.escape(str(pid), quote=True)}</code></li>")
             pending_html = ADMIN_QUEUE_PENDING_HTML.format(len(pending), "".join(items))
         else:
             pending_html = ADMIN_QUEUE_PENDING_EMPTY_HTML
@@ -384,13 +388,15 @@ class AdminManager:
         rows = []
         for s in summaries:
             t_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(s["last_active"]))
+            dev_esc = _html.escape(str(s["device_id"]), quote=True)
+            ip_esc = _html.escape(str(s.get("ip") or "—"), quote=True)
             rows.append(
                 f'<tr style="border-bottom: 1px solid #f1f5f9;">'
-                f'<td style="padding: 8px 12px; font-weight: 600;"><code>{s["device_id"]}</code></td>'
-                f'<td style="padding: 8px 12px;"><code>{s.get("ip") or "—"}</code></td>'
-                f'<td style="padding: 8px 12px;">{s["task_count"]}</td>'
-                f'<td style="padding: 8px 12px;">{s["completed_count"]}</td>'
-                f'<td style="padding: 8px 12px; color: #64748b;">{t_str}</td>'
+                f'<td style="padding: 8px 12px; font-weight: 600;"><code>{dev_esc}</code></td>'
+                f'<td style="padding: 8px 12px;"><code>{ip_esc}</code></td>'
+                f'<td style="padding: 8px 12px;">{int(s["task_count"])}</td>'
+                f'<td style="padding: 8px 12px;">{int(s["completed_count"])}</td>'
+                f'<td style="padding: 8px 12px; color: #64748b;">{_html.escape(t_str, quote=True)}</td>'
                 f'</tr>'
             )
 
@@ -577,7 +583,7 @@ class AdminManager:
 
         dev_choices = cls.get_admin_device_filter_choices()
         if new_value:
-            new_video, new_info = cls.on_select_admin_task(new_value, request=request)
+            new_video, new_info = cls.on_select_admin_task(new_value, device_id=device_id, request=request)
             return gr.update(choices=choices, value=new_value), new_video, new_info, gr.update(choices=dev_choices)
         return gr.update(choices=choices, value=""), None, ADMIN_TASK_DELETED_MSG, gr.update(choices=dev_choices)
 
