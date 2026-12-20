@@ -355,9 +355,10 @@ class TestStateRestoration:
         preventing device_id from regenerating upon app updates/restarts.
         """
         from app import device_id_state, session_task_state, DEVICE_STORAGE_SECRET
-        assert DEVICE_STORAGE_SECRET == "minimax_h3_device_secret_2026"
-        assert device_id_state.secret == "minimax_h3_device_secret_2026"
-        assert session_task_state.secret == "minimax_h3_device_secret_2026"
+        assert isinstance(DEVICE_STORAGE_SECRET, str) and len(DEVICE_STORAGE_SECRET) >= 32
+        assert DEVICE_STORAGE_SECRET != "minimax_h3_device_secret_2026"
+        assert device_id_state.secret == DEVICE_STORAGE_SECRET
+        assert session_task_state.secret == DEVICE_STORAGE_SECRET
 
     def test_build_progress_html(self):
         """Tests yellow progress bar HTML builder and step percentage calculation."""

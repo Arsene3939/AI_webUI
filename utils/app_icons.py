@@ -99,6 +99,12 @@ def ensure_app_icons(assets_dir: str) -> Dict[str, str]:
         logger.warning("Cannot read %s: %s", src_path, e)
 
     os.makedirs(assets_dir, exist_ok=True)
+    if not os.path.exists(src_path):
+        try:
+            _draw_design(64).save(src_path, "PNG", optimize=True)
+            logger.info("Generated fallback site icon %s (64px)", SOURCE_ICON)
+        except Exception as e:
+            logger.warning("Failed to generate fallback site icon %s: %s", SOURCE_ICON, e)
     for name, (size, style) in ICON_FILES.items():
         path = os.path.join(assets_dir, name)
         try:

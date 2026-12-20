@@ -4,6 +4,8 @@ and output retrieval.
 """
 import os
 import hashlib
+import re
+from urllib.parse import urlparse
 import json
 import shutil
 import uuid
@@ -245,18 +247,30 @@ def stop_comfyui_backend(server_url: Optional[str] = None) -> Tuple[bool, str]:
 
     # 2. Terminate any process bound to the server port (default 8188)
     try:
-        port = "8188"
-        if ":" in server_url:
-            port = server_url.split(":")[-1].replace("/", "")
+        parsed = urlparse(server_url if "://" in str(server_url) else f"http://{server_url}")
+        port_int = parsed.port if parsed.port is not None else 8188
+        if not (1 <= int(port_int) <= 65535):
+            raise ValueError(f"Invalid ComfyUI server port: {port_int!r}")
 
-        # Look up owning PID via PowerShell on Windows
-        cmd = f'powershell -Command "(Get-NetTCPConnection -LocalPort {port} -ErrorAction SilentlyContinue).OwningProcess"'
-        out = subprocess.check_output(cmd, shell=True).decode().strip()
+        # Look up owning PID via PowerShell on Windows without shell=True
+        ps_cmd = [
+            "powershell",
+            "-NoProfile",
+            "-Command",
+            f"(Get-NetTCPConnection -LocalPort {int(port_int)} -ErrorAction SilentlyContinue).OwningProcess",
+        ]
+        out = subprocess.check_output(ps_cmd, shell=False, timeout=10).decode(errors="replace").strip()
         for line in out.splitlines():
             pid = line.strip()
             if pid and pid.isdigit() and int(pid) > 0:
-                logger.info("Terminating process PID %s on port %s", pid, port)
-                subprocess.run(f"taskkill /F /PID {pid} /T", shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                logger.info("Terminating process PID %s on port %s", pid, port_int)
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(int(pid)), "/T"],
+                    shell=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
     except Exception as e:
         logger.warning("Error stopping port processes: %s", e)
 
@@ -403,6 +417,24 @@ def interrupt_execution(prompt_id: Optional[str] = None, server_url: Optional[st
     return success
 
 
+_ILLEGAL_OUTPUT_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+
+
+def _safe_output_path(raw_filename: str, output_dir: Optional[str] = None) -> str:
+    """Sanitizes an output filename to a strict basename inside OUTPUT_DIR (blocks path traversal)."""
+    base_dir = os.path.realpath(output_dir or OUTPUT_DIR)
+    os.makedirs(base_dir, exist_ok=True)
+    base_name = os.path.basename(str(raw_filename or "").replace("\\", "/").rstrip("/"))
+    safe_name = _ILLEGAL_OUTPUT_FILENAME_RE.sub("_", base_name).strip(" .")
+    if not safe_name or safe_name in (".", ".."):
+        raise ValueError(f"Invalid output filename: {raw_filename!r}")
+    local_filename = f"{int(time.time())}_{safe_name}"
+    target = os.path.realpath(os.path.join(base_dir, local_filename))
+    if os.path.commonpath([base_dir, target]) != base_dir or target == base_dir:
+        raise ValueError(f"Output path escapes OUTPUT_DIR: {raw_filename!r}")
+    return target
+
+
 def download_output_file(
     filename: str,
     subfolder: str = "",
@@ -411,14 +443,12 @@ def download_output_file(
 ) -> str:
     """Downloads an output file from ComfyUI to local output directory."""
     server_url = server_url or COMFY_SERVER_URL
+    local_path = _safe_output_path(filename)
     params = {"filename": filename, "subfolder": subfolder, "type": folder_type}
     view_url = f"{server_url}/view"
     logger.info("Downloading output file '%s' from %s...", filename, view_url)
     resp = requests.get(view_url, params=params, stream=True, timeout=120)
     resp.raise_for_status()
-
-    local_filename = f"{int(time.time())}_{filename}"
-    local_path = os.path.join(OUTPUT_DIR, local_filename)
 
     with open(local_path, "wb") as f:
         for chunk in resp.iter_content(chunk_size=1024 * 1024):
@@ -436,10 +466,9 @@ def save_local_output(src_path: str) -> str:
     download_output_file（時間前綴防衝撞）。"""
     if not src_path or not os.path.exists(src_path):
         raise FileNotFoundError(BACKEND_MSG_FILE_MISSING.format(src_path))
-    filename = os.path.basename(src_path)
+    filename = os.path.basename(str(src_path).replace("\\", "/"))
     file_size = os.path.getsize(src_path)
-    local_filename = f"{int(time.time())}_{filename}"
-    local_path = os.path.join(OUTPUT_DIR, local_filename)
+    local_path = _safe_output_path(filename)
     logger.info("Copying local backend output file '%s' (%d bytes) to %s...", filename, file_size, local_path)
     shutil.copyfile(src_path, local_path)
     logger.info("Local output copy saved to %s (%d bytes)", local_path, os.path.getsize(local_path))

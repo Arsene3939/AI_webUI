@@ -88,7 +88,9 @@ class TestModelAccessEnforcement:
                        "video_vae": DEFAULT_VIDEO_VAE, "audio_vae": DEFAULT_AUDIO_VAE}
 
     def test_real_comfy_models_dir_finds_current_defaults(self):
-        """On this machine the real model roots exist and must contain the pinned defaults."""
+        """On machines where the real model root exists, it must contain the pinned defaults."""
+        if not os.path.isdir(config.COMFY_MODELS_DIR):
+            pytest.skip(f"Local ComfyUI models directory not present: {config.COMFY_MODELS_DIR}")
         assert DEFAULT_UNET in list_comfy_models("unet", preferred=DEFAULT_UNET)
         assert DEFAULT_CLIP in list_comfy_models("clip", preferred=DEFAULT_CLIP)
         assert DEFAULT_VIDEO_VAE in list_comfy_models("vae", preferred=DEFAULT_VIDEO_VAE)
