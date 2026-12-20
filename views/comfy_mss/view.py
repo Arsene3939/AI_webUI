@@ -5,6 +5,7 @@ comfy-mss 音訊分離 view（/comfy_mss 頁主體，ComfyUI＋comfy-mss 節點�
 """
 import html as _html
 import os
+import re
 import time
 import uuid
 from typing import Any, Dict, List, Optional
@@ -125,9 +126,59 @@ def _default_checked(models: List[Dict[str, Any]]) -> List[str]:
 # 兩條 bus 的 gain：g_vocal=min(1,2(1-p))、g_inst=min(1,2p)——正中間兩條都是 1，
 # 人聲＋伴奏疊加＝原曲。muscriptor（web/src/audio.ts）同型設計。
 
+from task_manager.mss_naming import (
+    basename_any_os as _basename,
+    mss_download_filename as _mss_download_filename,
+    mss_track_prefix as _mss_track_prefix,
+)
+
+
 def _mss_file_url(path: str) -> str:
     """outputs/ 檔走該頁 mount 的 gradio 靜態檔路由（allowed_paths 已含 OUTPUT_DIR）。"""
     return f"/comfy_mss/gradio_api/file={quote(path.replace(os.sep, '/'))}"
+
+
+def _mss_download_url(task: Task, track_idx: int, fallback_path: str) -> str:
+    """下載按鈕走專屬 attachment 路由，由伺服器送出 Content-Disposition 確保預設檔名生效。"""
+    task_id = getattr(task, "task_id", "") or ""
+    if task_id:
+        return f"/api/comfy_mss/download/{quote(task_id, safe='')}/{track_idx}"
+    return _mss_file_url(fallback_path)
+
+
+def _build_mss_download_links_html(
+    task: Task,
+    vocal_path: Optional[str],
+    inst_path: Optional[str] = None,
+) -> str:
+    """產出帶前綴檔名（伺服器 Content-Disposition + download="..."）的人聲／伴奏下載按鈕區塊。"""
+    anchors: List[str] = []
+    if vocal_path:
+        vocal_url = _mss_download_url(task, 0, vocal_path)
+        vocal_dl = _mss_download_filename(task, vocal_path, "vocal")
+        vocal_dl_attr = f' download="{_html.escape(vocal_dl, quote=True)}"' if vocal_dl else " download"
+        anchors.append(f'<a href="{vocal_url}"{vocal_dl_attr}>{_html.escape(COMFY_MSS_DL_VOCAL)}</a>')
+    if inst_path:
+        inst_url = _mss_download_url(task, 1, inst_path)
+        inst_dl = _mss_download_filename(task, inst_path, "inst")
+        inst_dl_attr = f' download="{_html.escape(inst_dl, quote=True)}"' if inst_dl else " download"
+        anchors.append(f'<a href="{inst_url}"{inst_dl_attr}>{_html.escape(COMFY_MSS_DL_INST)}</a>')
+    return f'<div class="mss-dl">{"".join(anchors)}</div>' if anchors else ""
+
+
+def build_mss_history_downloads_html(selected_task_id: str, device_id: Optional[str]) -> str:
+    """歷史紀錄分頁：為選取的已完成 MSS 任務顯示帶前綴檔名的雙軌下載連結（保留軌位語意）。"""
+    if not selected_task_id:
+        return ""
+    task = task_manager.get_task(selected_task_id, device_id=device_id, module=Task.MODULE_COMFY_MSS)
+    if not task or task.status != "completed":
+        return ""
+    raw_paths = list(task.output_paths or [])
+    if not raw_paths and task.video_path:
+        raw_paths = [task.video_path]
+    vocal_path = raw_paths[0] if len(raw_paths) > 0 and raw_paths[0] and os.path.exists(raw_paths[0]) else None
+    inst_path = raw_paths[1] if len(raw_paths) > 1 and raw_paths[1] and os.path.exists(raw_paths[1]) else None
+    return _build_mss_download_links_html(task, vocal_path, inst_path)
 
 
 def build_mss_player_html(task: Task) -> str:
@@ -135,18 +186,16 @@ def build_mss_player_html(task: Task) -> str:
     paths = [p for p in (task.output_paths or []) if p] or ([task.video_path] if task.video_path else [])
     if not paths:
         return _html.escape("")
-    vocal_url = _mss_file_url(paths[0])
-    inst_url = _mss_file_url(paths[1]) if len(paths) > 1 else ""
-    links = (
-        f'<div class="mss-dl"><a href="{vocal_url}" download>{COMFY_MSS_DL_VOCAL}</a>'
-        + (f'<a href="{inst_url}" download>{COMFY_MSS_DL_INST}</a>' if inst_url else "")
-        + "</div>"
-    )
+    vocal_path = paths[0]
+    inst_path = paths[1] if len(paths) > 1 else None
+    vocal_url = _mss_file_url(vocal_path)
+    inst_url = _mss_file_url(inst_path) if inst_path else ""
+    links = _build_mss_download_links_html(task, vocal_path, inst_path)
     if not inst_url:
         return (
             '<div class="mss-player mss-single">'
             f'<div class="mss-player-title">{_html.escape(COMFY_MSS_PLAYER_TITLE)}</div>'
-            f'<audio controls preload="metadata" src="{vocal_url}" style="width:100%"></audio>'
+            f'<audio controls controlslist="nodownload" preload="metadata" src="{vocal_url}" style="width:100%"></audio>'
             f'{links}<div class="mss-hint">{_html.escape(COMFY_MSS_PLAYER_NO_INST)}</div>'
             "</div>"
         )
@@ -253,6 +302,7 @@ def handle_mss_generate(
                f"{'集成' if not single else '單模型'}（{', '.join(m['name'] for m in models)}）",
         params={
             "audio": audio_file,
+            "source_filename": _basename(audio_file),
             "models": [m["name"] for m in models],
             "ensemble": (not single),
             "ensemble_type": ensemble["type"] if ensemble else "",
@@ -316,6 +366,7 @@ class MssSeparationView(ComfyUIBaseView):
             preview_label=COMFY_MSS_HISTORY_PREVIEW_LABEL,
             missing_msg=COMFY_MSS_HISTORY_MISSING,
         )
+        self.history_downloads: Optional[gr.HTML] = None
         self.admin_tab = ComfyMssAdminTab()
 
     @staticmethod
@@ -423,6 +474,7 @@ class MssSeparationView(ComfyUIBaseView):
 
                 with gr.Tab(COMFY_MSS_TAB_HISTORY):
                     self.history_gallery.render()
+                    self.history_downloads = gr.HTML("")
 
                 self.admin_tab.render(session_ctx)
         return self.container
@@ -647,5 +699,12 @@ class MssSeparationView(ComfyUIBaseView):
                 outputs=[self.model_group],
             )
 
-        self.history_gallery.register_events(session_ctx.device_id_state)
+        refresh_evt, select_evt, delete_evt = self.history_gallery.register_events(session_ctx.device_id_state)
+        if self.history_gallery.dropdown is not None and self.history_downloads is not None:
+            for evt in (refresh_evt, select_evt, delete_evt):
+                evt.then(
+                    build_mss_history_downloads_html,
+                    inputs=[self.history_gallery.dropdown, session_ctx.device_id_state],
+                    outputs=[self.history_downloads],
+                )
         self.admin_tab.register_events(session_ctx)

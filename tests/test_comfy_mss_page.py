@@ -230,6 +230,204 @@ class TestMssPlayerHtml:
         assert last[2] == captured["task"].task_id
 
 
+class TestMssDownloadFilenames:
+    """下載連結檔名：前綴（[vocal] / [inst] / 特定樂器軌）＋原始檔名主幹＋輸出副檔名。"""
+
+    def test_download_filename_uses_original_stem_and_output_ext(self, monkeypatch):
+        vw = _wire(monkeypatch)
+        from task_manager import Task
+        t = Task(
+            task_id="t_dl1",
+            task_type="MSS",
+            prompt="x",
+            params={"source_filename": "夜に駆ける.flac", "inst_stem": "Instrumental"},
+        )
+        t.output_paths = ["F:/outputs/1766000000_mss_vocal.mp3", "F:/outputs/1766000000_mss_inst.mp3"]
+        html = vw.build_mss_player_html(t)
+        assert 'download="[vocal] 夜に駆ける.mp3"' in html
+        assert 'download="[inst] 夜に駆ける.mp3"' in html
+
+    def test_custom_non_inst_stem_uses_stem_prefix(self, monkeypatch):
+        vw = _wire(monkeypatch)
+        from task_manager import Task
+        t = Task(
+            task_id="t_dl2",
+            task_type="MSS",
+            prompt="x",
+            params={"source_filename": "My Song.wav", "inst_stem": "Drums"},
+        )
+        t.output_paths = ["F:/outputs/mss_vocal.flac", "F:/outputs/mss_inst.flac"]
+        html = vw.build_mss_player_html(t)
+        assert 'download="[vocal] My Song.flac"' in html
+        assert 'download="[drums] My Song.flac"' in html
+
+    def test_single_track_vocal_only_has_prefixed_download(self, monkeypatch):
+        vw = _wire(monkeypatch)
+        from task_manager import Task
+        t = Task(
+            task_id="t_dl3",
+            task_type="MSS",
+            prompt="x",
+            params={"source_filename": "solo_track.wav"},
+        )
+        t.video_path = "F:/outputs/1766000000_mss_vocal.mp3"
+        html = vw.build_mss_player_html(t)
+        assert 'download="[vocal] solo_track.mp3"' in html
+
+    def test_legacy_task_fallback(self, monkeypatch):
+        vw = _wire(monkeypatch)
+        from task_manager import Task
+        # 舊任務沒有 source_filename 且 audio 已是歸檔內部檔名 → 退回輸出檔 basename
+        t_archived = Task(
+            task_id="t_old1",
+            task_type="MSS",
+            prompt="x",
+            params={"audio": "F:/outputs/inputs/task_1766000000_ab12cd_audio.wav"},
+        )
+        t_archived.output_paths = ["F:/outputs/mss_vocal.wav", "F:/outputs/mss_inst.wav"]
+        html = vw.build_mss_player_html(t_archived)
+        assert 'download="mss_vocal.wav"' in html
+        assert 'download="mss_inst.wav"' in html
+
+        # 舊任務 audio 保留原始路徑 → 仍可抽出原檔名
+        t_raw = Task(
+            task_id="t_old2",
+            task_type="MSS",
+            prompt="x",
+            params={"audio": r"C:\Music\demo_song.wav"},
+        )
+        t_raw.output_paths = ["F:/outputs/mss_vocal.mp3", "F:/outputs/mss_inst.mp3"]
+        html2 = vw.build_mss_player_html(t_raw)
+        assert 'download="[vocal] demo_song.mp3"' in html2
+        assert 'download="[inst] demo_song.mp3"' in html2
+
+    def test_sanitizes_illegal_chars_and_escapes_html(self, monkeypatch):
+        vw = _wire(monkeypatch)
+        from task_manager import Task
+        t = Task(
+            task_id="t_dl4",
+            task_type="MSS",
+            prompt="x",
+            params={"source_filename": 'A&B "Live":<test>.wav'},
+        )
+        t.output_paths = ["F:/outputs/mss_vocal.mp3", "F:/outputs/mss_inst.mp3"]
+        html = vw.build_mss_player_html(t)
+        assert 'download="[vocal] A&amp;B _Live_test_.mp3"' in html
+        assert 'download="[inst] A&amp;B _Live_test_.mp3"' in html
+
+    def test_generate_preserves_source_filename_and_does_not_archive_it(self, monkeypatch, tmp_path):
+        vw = _wire(monkeypatch, scan=_models(M1))
+        captured = _capture_start(monkeypatch)
+        song = tmp_path / "my_favorite_song.wav"
+        song.write_bytes(b"RIFF$\x00\x00\x00WAVEfmt ")
+        # 即使 CWD 剛好存在同名檔，create_task 也不應把 source_filename 改寫成歸檔路徑
+        monkeypatch.chdir(tmp_path)
+        out = list(vw.handle_mss_generate(str(song), ["becruily_deux"], **GEN_ARGS))
+        assert captured["task"].params["source_filename"] == "my_favorite_song.wav"
+        player = out[-1][1]
+        assert 'download="[vocal] my_favorite_song.wav"' in player
+        assert 'download="[inst] my_favorite_song.wav"' in player
+
+    def test_edge_cases_multi_dot_no_ext_empty_traversal_and_generic_inst(self, monkeypatch):
+        vw = _wire(monkeypatch)
+        from task_manager import Task
+        # 多副檔名
+        t1 = Task(task_id="t_e1", task_type="MSS", prompt="x",
+                  params={"source_filename": "track.v2.flac", "inst_stem": "accompaniment"})
+        assert vw._mss_download_filename(t1, "F:/outputs/mss_vocal.mp3", "vocal") == "[vocal] track.v2.mp3"
+        assert vw._mss_download_filename(t1, "F:/outputs/mss_inst.mp3", "inst") == "[inst] track.v2.mp3"
+        # 無副檔名 + 泛用伴奏名
+        t2 = Task(task_id="t_e2", task_type="MSS", prompt="x",
+                  params={"source_filename": "my_song", "inst_stem": "伴奏"})
+        assert vw._mss_download_filename(t2, "F:/outputs/mss_vocal.mp3", "vocal") == "[vocal] my_song.mp3"
+        assert vw._mss_download_filename(t2, "F:/outputs/mss_inst.mp3", "inst") == "[inst] my_song.mp3"
+        # 清洗後為空（純點號／空白）→ 退回輸出檔 basename
+        for blank_name in ("...", " . . .wav"):
+            t3 = Task(task_id="t_e3", task_type="MSS", prompt="x",
+                      params={"source_filename": blank_name})
+            assert vw._mss_download_filename(t3, "F:/outputs/mss_vocal.mp3", "vocal") == "mss_vocal.mp3"
+        # 含路徑遍歷字元 → 剝除路徑只留檔名
+        t4 = Task(task_id="t_e4", task_type="MSS", prompt="x",
+                  params={"source_filename": "../../song.wav", "inst_stem": "no_vocals"})
+        assert vw._mss_download_filename(t4, "F:/outputs/mss_vocal.mp3", "vocal") == "[vocal] song.mp3"
+        assert vw._mss_download_filename(t4, "F:/outputs/mss_inst.mp3", "inst") == "[inst] song.mp3"
+
+    def test_history_downloads_html_for_completed_and_non_completed(self, monkeypatch, tmp_path):
+        vw = _wire(monkeypatch)
+        vocal_f = tmp_path / "1766000000_mss_vocal.mp3"
+        inst_f = tmp_path / "1766000000_mss_inst.mp3"
+        vocal_f.write_bytes(b"ID3")
+        inst_f.write_bytes(b"ID3")
+
+        t = task_manager.create_task(
+            task_type="MSS",
+            module="comfy_mss",
+            prompt="test",
+            params={"source_filename": "History Song.wav", "inst_stem": "Instrumental"},
+            device_id="dev_hist",
+        )
+        t.status = "completed"
+        t.output_paths = [str(vocal_f), str(inst_f)]
+        t.video_path = str(vocal_f)
+
+        html = vw.build_mss_history_downloads_html(t.task_id, "dev_hist")
+        assert 'download="[vocal] History Song.mp3"' in html
+        assert 'download="[inst] History Song.mp3"' in html
+        # 裝置隔離與未完成任務應回空字串
+        assert vw.build_mss_history_downloads_html(t.task_id, "dev_other") == ""
+        assert vw.build_mss_history_downloads_html("", "dev_hist") == ""
+        t.status = "failed"
+        assert vw.build_mss_history_downloads_html(t.task_id, "dev_hist") == ""
+
+    def test_history_downloads_preserves_inst_slot_when_vocal_missing(self, monkeypatch, tmp_path):
+        vw = _wire(monkeypatch)
+        missing_vocal = tmp_path / "gone_mss_vocal.mp3"
+        inst_f = tmp_path / "1766000000_mss_inst.mp3"
+        inst_f.write_bytes(b"ID3")
+
+        t = task_manager.create_task(
+            task_type="MSS",
+            module="comfy_mss",
+            prompt="test",
+            params={"source_filename": "Only Inst Left.wav", "inst_stem": "Instrumental"},
+            device_id="dev_slot",
+        )
+        t.status = "completed"
+        t.output_paths = [str(missing_vocal), str(inst_f)]
+        t.video_path = str(missing_vocal)
+
+        html = vw.build_mss_history_downloads_html(t.task_id, "dev_slot")
+        assert 'download="[inst] Only Inst Left.mp3"' in html
+        assert "[vocal]" not in html
+        assert vw.COMFY_MSS_DL_VOCAL not in html
+        assert vw.COMFY_MSS_DL_INST in html
+
+    def test_inst_stem_prefix_sanitizes_brackets_and_illegal_chars(self, monkeypatch):
+        vw = _wire(monkeypatch)
+        from task_manager import Task
+        t = Task(task_id="t_stem", task_type="MSS", prompt="x",
+                 params={"source_filename": "song.wav", "inst_stem": "[Drums?]"})
+        assert vw._mss_download_filename(t, "F:/outputs/mss_inst.mp3", "inst") == "[drums_] song.mp3"
+
+    def test_history_downloads_wired_to_refresh_select_and_delete(self, monkeypatch):
+        vw = _wire(monkeypatch, scan=_models(M1))
+        from core.session_context import SessionContext
+        with gr.Blocks() as demo:
+            ctx = SessionContext().render()
+            view = vw.MssSeparationView()
+            view.render(ctx)
+            view.register_events(ctx)
+
+        dl_id = view.history_downloads._id
+        chained = [
+            fn for fn in demo.fns.values()
+            if dl_id in (getattr(fn, "outputs", []) or [])
+            or any(getattr(o, "_id", None) == dl_id for o in (getattr(fn, "outputs", []) or []))
+        ]
+        # refresh_btn / dropdown / delete_btn 各串接一次 .then 更新 history_downloads
+        assert len(chained) == 3
+
+
 class TestChoiceLabels:
     """選項 label＝易讀原名＋[分類]後置＋（音軌）；送後端的 value 仍是顯示名。"""
 
@@ -334,3 +532,101 @@ class TestComfyMssPageUI:
         assert pages_comfy_mss.PAGE.module_key == "comfy_mss"
         assert pages_comfy_mss.PAGE.comfy_mss_view is not None
         assert "音訊分離" in pages_comfy_mss.PAGE.blocks.title
+
+    def test_rename_mss_outputs_moves_files_to_prefixed_names_and_delete_cleans_dir(self, tmp_path, monkeypatch):
+        import os
+        from pathlib import Path
+        from task_manager import Task, manager as tm_mgr_mod
+        from task_manager.mss_naming import rename_mss_outputs
+
+        out_root = tmp_path / "outputs"
+        out_root.mkdir()
+        raw_v = out_root / "1766200000_vocals_00001_.flac"
+        raw_i = out_root / "1766200000_inst_00001_.flac"
+        raw_v.write_bytes(b"VOCAL_DATA")
+        raw_i.write_bytes(b"INST_DATA")
+
+        task = Task(
+            "t_rename_01",
+            "MSS",
+            "分離",
+            {"source_filename": "周杰倫 - 晴天.mp3"},
+            module=Task.MODULE_COMFY_MSS,
+        )
+        renamed = rename_mss_outputs(task, [str(raw_v), str(raw_i)], output_dir=str(out_root))
+        assert len(renamed) == 2
+        assert os.path.basename(renamed[0]) == "[vocal] 周杰倫 - 晴天.flac"
+        assert os.path.basename(renamed[1]) == "[inst] 周杰倫 - 晴天.flac"
+        assert os.path.dirname(renamed[0]) == str(out_root / "t_rename_01")
+        assert Path(renamed[0]).read_bytes() == b"VOCAL_DATA"
+        assert Path(renamed[1]).read_bytes() == b"INST_DATA"
+        assert not raw_v.exists()
+        assert not raw_i.exists()
+
+        # delete_task 應連同空的 task_id 子目錄一起清理
+        monkeypatch.setattr(tm_mgr_mod, "OUTPUT_DIR", str(out_root))
+        tm = tm_mgr_mod.TaskManager()
+        task.output_paths = renamed
+        task.video_path = renamed[0]
+        task.status = "completed"
+        tm._tasks[task.task_id] = task
+        assert tm.delete_task(task.task_id, is_admin=True) is True
+        assert not (out_root / "t_rename_01").exists()
+
+    def test_download_endpoint_sets_attachment_content_disposition(self, tmp_path, monkeypatch):
+        from urllib.parse import unquote
+        from fastapi.testclient import TestClient
+        import webapp.server as srv_mod
+        from task_manager import Task, task_manager as global_tm
+
+        out_root = tmp_path / "outputs"
+        out_root.mkdir()
+        # 模擬舊任務（硬碟上仍為舊檔名）也能透過專屬端點拿到正確前綴下載檔名
+        legacy_v = out_root / "1766200000_vocals_00001_.flac"
+        legacy_i = out_root / "1766200000_inst_00001_.flac"
+        legacy_v.write_bytes(b"FLAC_V")
+        legacy_i.write_bytes(b"FLAC_I")
+
+        task = Task(
+            "t_dl_ep_01",
+            "MSS",
+            "分離",
+            {"source_filename": "晴天.wav"},
+            module=Task.MODULE_COMFY_MSS,
+        )
+        task.status = "completed"
+        task.output_paths = [str(legacy_v), str(legacy_i)]
+        task.video_path = str(legacy_v)
+
+        monkeypatch.setattr(srv_mod, "OUTPUT_DIR", str(out_root))
+        monkeypatch.setitem(global_tm._tasks, task.task_id, task)
+
+        app = srv_mod.create_asgi_app()
+        client = TestClient(app)
+
+        r0 = client.get(f"/api/comfy_mss/download/{task.task_id}/0")
+        assert r0.status_code == 200
+        assert r0.content == b"FLAC_V"
+        cd0 = unquote(r0.headers.get("content-disposition", ""))
+        assert cd0.startswith("attachment;")
+        assert "[vocal] 晴天.flac" in cd0
+
+        r1 = client.get(f"/api/comfy_mss/download/{task.task_id}/1")
+        assert r1.status_code == 200
+        assert r1.content == b"FLAC_I"
+        cd1 = unquote(r1.headers.get("content-disposition", ""))
+        assert cd1.startswith("attachment;")
+        assert "[inst] 晴天.flac" in cd1
+
+        # 越界軌位回 404
+        assert client.get(f"/api/comfy_mss/download/{task.task_id}/2").status_code == 404
+        assert client.get(f"/api/comfy_mss/download/{task.task_id}/-1").status_code == 404
+
+        # 路徑在 OUTPUT_DIR 外應回 404（防路徑穿越）
+        outside = tmp_path / "secret.flac"
+        outside.write_bytes(b"SECRET")
+        task_escape = Task("t_dl_escape", "MSS", "分離", {"source_filename": "x.wav"}, module=Task.MODULE_COMFY_MSS)
+        task_escape.status = "completed"
+        task_escape.output_paths = [str(outside)]
+        monkeypatch.setitem(global_tm._tasks, task_escape.task_id, task_escape)
+        assert client.get(f"/api/comfy_mss/download/{task_escape.task_id}/0").status_code == 404

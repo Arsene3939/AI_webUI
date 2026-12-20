@@ -21,6 +21,13 @@ import websockets
 
 import task_manager as _pkg
 from ui_text import (
+    COMFY_MSS_TASK_MSG_COMPLETED,
+    COMFY_MSS_TASK_MSG_COMPOSITING,
+    COMFY_MSS_TASK_MSG_SAMPLING_PLAIN,
+    COMFY_MSS_TASK_MSG_SAMPLING_PLAIN_ELAPSED,
+    COMFY_MSS_TASK_MSG_SAMPLING_STEPS,
+    COMFY_MSS_TASK_MSG_SAMPLING_STEPS_ELAPSED,
+    COMFY_MSS_TASK_MSG_SAVING,
     TASK_MSG_BACKEND_OFFLINE,
     TASK_MSG_COMPLETED,
     TASK_MSG_COMPOSITING,
@@ -43,10 +50,50 @@ from ui_text import (
 from utils.logger import get_logger
 
 from .models import Task, extract_completed_outputs
+from .mss_naming import rename_mss_outputs
 
 logger = get_logger("TaskManager")
 
 BACKEND_FAILURE_LIMIT = 10  # consecutive polls where BOTH history and queue requests fail
+
+_DEFAULT_STAGE_MSGS: Dict[str, str] = {
+    "sampling_steps": TASK_MSG_SAMPLING_STEPS,
+    "sampling_steps_elapsed": TASK_MSG_SAMPLING_STEPS_ELAPSED,
+    "sampling_plain": TASK_MSG_SAMPLING_PLAIN,
+    "sampling_plain_elapsed": TASK_MSG_SAMPLING_PLAIN_ELAPSED,
+    "compositing": TASK_MSG_COMPOSITING,
+    "saving": TASK_MSG_SAVING,
+    "completed": TASK_MSG_COMPLETED,
+}
+
+_MODULE_STAGE_MSGS: Dict[str, Dict[str, str]] = {
+    Task.MODULE_COMFY_MSS: {
+        "sampling_steps": COMFY_MSS_TASK_MSG_SAMPLING_STEPS,
+        "sampling_steps_elapsed": COMFY_MSS_TASK_MSG_SAMPLING_STEPS_ELAPSED,
+        "sampling_plain": COMFY_MSS_TASK_MSG_SAMPLING_PLAIN,
+        "sampling_plain_elapsed": COMFY_MSS_TASK_MSG_SAMPLING_PLAIN_ELAPSED,
+        "compositing": COMFY_MSS_TASK_MSG_COMPOSITING,
+        "saving": COMFY_MSS_TASK_MSG_SAVING,
+        "completed": COMFY_MSS_TASK_MSG_COMPLETED,
+    },
+}
+
+
+def stage_msg(task: Task, key: str) -> str:
+    """依任務所屬模組取得對應階段文案模板（MSS 使用音訊文案，其餘沿用預設）。"""
+    return _MODULE_STAGE_MSGS.get(task.module, _DEFAULT_STAGE_MSGS)[key]
+
+
+def format_elapsed(elapsed: float) -> str:
+    """將經過秒數格式化為人類可讀的耗時字串（秒 / 分秒 / 時分秒）。"""
+    hrs = int(elapsed // 3600)
+    mins = int((elapsed % 3600) // 60)
+    secs = int(elapsed % 60)
+    if hrs > 0:
+        return TASK_TIME_HMS.format(hrs, mins, secs)
+    if mins > 0:
+        return TASK_TIME_MS.format(mins, secs)
+    return TASK_TIME_S.format(secs)
 
 
 def ws_listener(
@@ -105,9 +152,9 @@ def ws_listener(
                                     elif any(k in node_str for k in ["sampler", "sampling", "ksampler"]):
                                         task.stage = "sampling"
                                         if task.total_steps > 0:
-                                            task.message = TASK_MSG_SAMPLING_STEPS.format(task.step, task.total_steps)
+                                            task.message = stage_msg(task, "sampling_steps").format(task.step, task.total_steps)
                                         else:
-                                            task.message = TASK_MSG_SAMPLING_PLAIN
+                                            task.message = stage_msg(task, "sampling_plain")
                                     elif task.stage not in ("sampling", "postprocessing"):
                                         task.stage = "preprocessing"
         except Exception as e:
@@ -196,16 +243,7 @@ def monitor_worker(
         elapsed = round(time.time() - start_time, 1)
         task.elapsed = elapsed
 
-        # Format human-readable elapsed time (seconds, minutes, or hours)
-        hrs = int(elapsed // 3600)
-        mins = int((elapsed % 3600) // 60)
-        secs = int(elapsed % 60)
-        if hrs > 0:
-            time_str = TASK_TIME_HMS.format(hrs, mins, secs)
-        elif mins > 0:
-            time_str = TASK_TIME_MS.format(mins, secs)
-        else:
-            time_str = TASK_TIME_S.format(secs)
+        time_str = format_elapsed(elapsed)
 
         # Log stage changes
         if task.stage != last_logged_stage:
@@ -233,7 +271,7 @@ def monitor_worker(
                 found_list = extract_completed_outputs(outputs) if outputs else []
                 if found_list:
                     task.stage = "postprocessing"
-                    task.message = TASK_MSG_SAVING.format(time_str)
+                    task.message = stage_msg(task, "saving").format(time_str)
                     task.progress = 0.95
                     # 逐筆取回全部輸出（comfy-mss 雙 Save Audio：人聲＋伴奏兩軌都要落地）
                     local_paths = []
@@ -244,13 +282,14 @@ def monitor_worker(
                         else:
                             logger.info("[Task %s] Output detected in ComfyUI: %s. Downloading...", task.task_id, found["filename"])
                             local_paths.append(_pkg.download_output_file(found["filename"], found["subfolder"], found["folder_type"], server_url))
+                    local_paths = rename_mss_outputs(task, local_paths)
                     task.output_paths = local_paths
                     task.video_path = local_paths[0]
                     task.status = "completed"
                     task.stage = "completed"
                     task.progress = 1.0
                     task.completed_at = time.time()
-                    task.message = TASK_MSG_COMPLETED.format(time_str)
+                    task.message = stage_msg(task, "completed").format(time_str)
                     stop_ws.set()
                     save()
                     logger.info("[Task %s] Completed! Saved to: %s (Total time: %s)", task.task_id, local_paths, time_str)
@@ -280,17 +319,17 @@ def monitor_worker(
                 if task.total_steps > 0 and task.step >= task.total_steps:
                     task.status = "running"
                     task.stage = "postprocessing"
-                    task.message = TASK_MSG_COMPOSITING.format(time_str)
+                    task.message = stage_msg(task, "compositing").format(time_str)
                 elif task.stage == "postprocessing":
                     task.status = "running"
-                    task.message = TASK_MSG_COMPOSITING.format(time_str)
+                    task.message = stage_msg(task, "compositing").format(time_str)
                 elif task.stage == "sampling" or (task.total_steps > 0 and task.step > 0):
                     task.status = "running"
                     task.stage = "sampling"
                     if task.total_steps > 0:
-                        task.message = TASK_MSG_SAMPLING_STEPS_ELAPSED.format(task.step, task.total_steps, time_str)
+                        task.message = stage_msg(task, "sampling_steps_elapsed").format(task.step, task.total_steps, time_str)
                     else:
-                        task.message = TASK_MSG_SAMPLING_PLAIN_ELAPSED.format(time_str)
+                        task.message = stage_msg(task, "sampling_plain_elapsed").format(time_str)
                 elif task.prompt_id in running:
                     task.status = "running"
                     task.stage = "preprocessing"

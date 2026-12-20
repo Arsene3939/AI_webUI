@@ -68,6 +68,42 @@ class TestComfyClientUpload:
         assert result == "uploaded_image.png"
         assert mock_post.called
 
+    @patch("core.comfy_client.requests.post")
+    def test_upload_media_file_uses_content_hash_prefix(self, mock_post, tmp_path):
+        """Same filename with different content must upload under distinct hashed names;
+        identical content keeps the same hashed name so ComfyUI caching still works."""
+        sent_names = []
+
+        def fake_post(url, files=None, data=None, timeout=60):
+            sent_name = files["image"][0]
+            sent_names.append(sent_name)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {"name": sent_name}
+            return resp
+
+        mock_post.side_effect = fake_post
+
+        dir_a = tmp_path / "a"
+        dir_b = tmp_path / "b"
+        dir_c = tmp_path / "c"
+        for d in (dir_a, dir_b, dir_c):
+            d.mkdir()
+        f1 = dir_a / "song.wav"
+        f2 = dir_b / "song.wav"
+        f3 = dir_c / "song.wav"
+        f1.write_bytes(b"RIFF_CONTENT_ONE")
+        f2.write_bytes(b"RIFF_CONTENT_TWO")
+        f3.write_bytes(b"RIFF_CONTENT_ONE")
+
+        n1 = upload_media_file(str(f1), "http://127.0.0.1:8188")
+        n2 = upload_media_file(str(f2), "http://127.0.0.1:8188")
+        n3 = upload_media_file(str(f3), "http://127.0.0.1:8188")
+
+        assert n1.endswith("_song.wav") and n2.endswith("_song.wav")
+        assert n1 != n2, "same filename with different content must get distinct upload names"
+        assert n1 == n3, "identical content must produce the same upload name for cache reuse"
+
 
 class TestComfyClientQueuePrompt:
     @patch("core.comfy_client.requests.post")
@@ -261,3 +297,18 @@ class TestInterruptExecution:
         )
         assert delete_call_found
 
+def test_upload_media_file_truncates_long_utf8_filename(tmp_path):
+    """超長 ASCII 或 CJK 檔名加上雜湊前綴後仍必須控制在 240 bytes 以內並保留副檔名。"""
+    from core.comfy_client import _build_hashed_upload_filename, _MAX_UPLOAD_FILENAME_BYTES
+
+    long_cjk = ("音訊分離測試歌名" * 20) + ".flac"  # 480+ bytes
+    built = _build_hashed_upload_filename(long_cjk, "abcdef012345")
+    assert built.startswith("abcdef012345_")
+    assert built.endswith(".flac")
+    assert len(built.encode("utf-8")) <= _MAX_UPLOAD_FILENAME_BYTES
+
+    long_ascii = ("a" * 250) + ".wav"
+    built_ascii = _build_hashed_upload_filename(long_ascii, "1234567890ab")
+    assert built_ascii.startswith("1234567890ab_")
+    assert built_ascii.endswith(".wav")
+    assert len(built_ascii.encode("utf-8")) <= _MAX_UPLOAD_FILENAME_BYTES

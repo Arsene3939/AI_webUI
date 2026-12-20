@@ -176,6 +176,7 @@ TASK_PARAM_LABELS = {
     "post_scale": "放大倍率",
     # comfy_mss（音訊分離）
     "audio": "輸入音訊檔",
+    "source_filename": "原始檔名",
     "ensemble": "集成模式",
     "ensemble_type": "集成演算法",
     "weights": "集成權重",

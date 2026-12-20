@@ -19,7 +19,9 @@ import task_manager as _pkg
 from config import COMFY_SERVER_URL
 from utils.logger import get_logger
 
+from .comfy_progress import format_elapsed, stage_msg
 from .models import Task, extract_completed_outputs
+from .mss_naming import rename_mss_outputs
 
 logger = get_logger("TaskManager")
 
@@ -81,12 +83,14 @@ def sync_task_with_server(
                         local_paths.append(_pkg.save_local_output(found["path"]))
                     else:
                         local_paths.append(_pkg.download_output_file(found["filename"], found["subfolder"], found["folder_type"], server_url))
+                local_paths = rename_mss_outputs(task, local_paths)
                 task.output_paths = local_paths
                 task.video_path = local_paths[0]
                 task.status = "completed"
+                task.stage = "completed"
                 task.progress = 1.0
                 task.completed_at = time.time()
-                task.message = f"✅ 生成完成！耗時 {task.elapsed} 秒"
+                task.message = stage_msg(task, "completed").format(format_elapsed(task.elapsed))
                 _persist()
                 return task
 

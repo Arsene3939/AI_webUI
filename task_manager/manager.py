@@ -15,7 +15,7 @@ from collections import deque
 from typing import Any, Dict, List, Optional
 
 import task_manager as _pkg  # late-bound constants & patch surface (HISTORY_FILE etc.)
-from config import COMFY_SERVER_URL
+from config import OUTPUT_DIR, COMFY_SERVER_URL
 from ui_text import (
     ADMIN_FILTER_ACTIVE,
     ADMIN_FILTER_ALL_DEVICES,
@@ -35,6 +35,9 @@ from . import comfy_progress, history_store, media_archive, server_sync
 from .models import Task, _is_same_device
 
 logger = get_logger("TaskManager")
+
+# Plain filename metadata keys that must never be archived by create_task
+_NON_ARCHIVE_PARAM_KEYS = frozenset({"source_filename"})
 
 
 class TaskManager:
@@ -77,9 +80,11 @@ class TaskManager:
         task_id = f"task_{int(time.time())}_{uuid.uuid4().hex[:6]}"
 
         # Archive media files so they persist for later restoration
+        # (exclude plain filename metadata keys like source_filename so a coincidental
+        #  same-named file in CWD never gets archived over the recorded display name)
         saved_params = dict(params)
         for k, v in list(saved_params.items()):
-            if isinstance(v, str) and os.path.isfile(v):
+            if k not in _NON_ARCHIVE_PARAM_KEYS and isinstance(v, str) and os.path.isfile(v):
                 saved_params[k] = self._archive_file(v, task_id, k)
 
         task = Task(task_id, task_type, prompt, saved_params, device_id=device_id, module=module)
@@ -322,6 +327,18 @@ class TaskManager:
                     try:
                         os.remove(path)
                         logger.info("[TaskManager] Deleted output file: %s", path)
+                        try:
+                            parent_dir = os.path.realpath(os.path.dirname(path))
+                            out_root = os.path.realpath(OUTPUT_DIR)
+                            if (
+                                parent_dir != out_root
+                                and os.path.commonpath([out_root, parent_dir]) == out_root
+                                and os.path.isdir(parent_dir)
+                                and not os.listdir(parent_dir)
+                            ):
+                                os.rmdir(parent_dir)
+                        except (ValueError, OSError):
+                            pass
                     except Exception as e:
                         logger.warning("[TaskManager] Failed to delete output file %s: %s", path, e)
 

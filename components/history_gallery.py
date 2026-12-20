@@ -172,14 +172,17 @@ class HistoryGalleryComponent:
                 return gr.update(choices=choices, value=val), vid, info
             return gr.update(choices=choices, value=""), None, TASK_HISTORY_DEFAULT_INFO
 
-        self.refresh_btn.click(
+        refresh_evt = self.refresh_btn.click(
             handle_refresh,
             inputs=[device_id_state],
             outputs=[self.dropdown, self.video_preview, self.task_info],
         )
 
-        self.dropdown.change(
-            on_select_history_item,
+        def handle_select(selected_task_id, device_id):
+            return on_select_history_item(selected_task_id, device_id, missing_msg=self.missing_msg)
+
+        select_evt = self.dropdown.change(
+            handle_select,
             inputs=[self.dropdown, device_id_state],
             outputs=[self.video_preview, self.task_info],
         )
@@ -190,8 +193,9 @@ class HistoryGalleryComponent:
                 task_type=self.task_type, module=self.module, missing_msg=self.missing_msg,
             )
 
-        self.delete_btn.click(
+        delete_evt = self.delete_btn.click(
             handle_delete,
             inputs=[self.dropdown, device_id_state],
             outputs=[self.dropdown, self.video_preview, self.task_info],
         )
+        return refresh_evt, select_evt, delete_evt
