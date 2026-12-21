@@ -41,6 +41,10 @@ from ui_text import (
     COMFY_MSS_HEADING,
     COMFY_MSS_INTRO,
     COMFY_MSS_INPUT_AUDIO_LABEL,
+    COMFY_MSS_CATEGORY_LABEL,
+    COMFY_MSS_CATEGORY_ALL,
+    COMFY_MSS_CATEGORY_LABELS,
+    COMFY_MSS_SELECTED_SUMMARY_TEMPLATE,
     COMFY_MSS_MODELS_LABEL,
     COMFY_MSS_MODELS_INFO,
     COMFY_MSS_REFRESH_MODELS_BTN,
@@ -95,6 +99,118 @@ logger = get_logger("ComfyMssView")
 
 # 權重滑桿數量（對應最常被集成的三個模型；多勾的模型自動以權重 1 參與）
 N_WEIGHT_SLIDERS = 3
+
+# 模型分類篩選內部鍵值與排序（官方常見分類在前、未分類次之、自訂置尾）
+CATEGORY_ALL = "__all__"
+_CATEGORY_ORDER = (
+    "vocal",
+    "karaoke",
+    "instrumental",
+    "multi_stem",
+    "drum",
+    "drums",
+    "restoration",
+    "dereverb",
+    "denoise",
+    "other",
+    "custom",
+)
+
+
+def _model_category(info: Dict[str, Any]) -> str:
+    """回傳模型主分類鍵值（小寫）：優先讀 primary_category，次判 custom 與顯示名前綴。"""
+    primary = str(info.get("primary_category") or "").strip().lower()
+    if primary:
+        return primary
+    if info.get("kind") == "custom":
+        return "custom"
+    name = str(info.get("name") or "")
+    if name.startswith("[") and "] " in name:
+        bracket = name[1:name.index("] ")]
+        first = bracket.split("/", 1)[0].strip().lower()
+        if first:
+            return first
+    return "other"
+
+
+def _category_sort_key(cat: str):
+    if cat in _CATEGORY_ORDER:
+        return (0, _CATEGORY_ORDER.index(cat), cat)
+    return (1, 0, cat)
+
+
+def _category_label(cat: str, count: int) -> str:
+    if cat == CATEGORY_ALL:
+        return f"{COMFY_MSS_CATEGORY_ALL} ({count})"
+    base = COMFY_MSS_CATEGORY_LABELS.get(cat, f"🏷️ {cat}")
+    return f"{base} ({count})"
+
+
+def _category_choices(models: List[Dict[str, Any]]) -> List[Any]:
+    counts: Dict[str, int] = {}
+    for m in models:
+        cat = _model_category(m)
+        counts[cat] = counts.get(cat, 0) + 1
+    choices = [(_category_label(CATEGORY_ALL, len(models)), CATEGORY_ALL)]
+    for cat in sorted(counts.keys(), key=_category_sort_key):
+        choices.append((_category_label(cat, counts[cat]), cat))
+    return choices
+
+
+def _filter_models_by_category(models: List[Dict[str, Any]], category: Optional[str]) -> List[Dict[str, Any]]:
+    if not category or category == CATEGORY_ALL:
+        return sorted(models, key=lambda m: (_category_sort_key(_model_category(m)), m["name"].lower()))
+    return [m for m in models if _model_category(m) == category]
+
+
+def _merge_category_selection(
+    prev_selected: Optional[List[str]],
+    visible_checked: Optional[List[str]],
+    visible_names: List[str],
+    all_valid_names: Optional[List[str]] = None,
+) -> List[str]:
+    """跨分類保留已勾選模型：只套用目前可見清單內的勾選／取消異動。"""
+    visible_set = set(visible_names)
+    valid_set = set(all_valid_names) if all_valid_names is not None else None
+    checked_list = list(visible_checked or [])
+    checked_set = set(checked_list)
+    merged: List[str] = []
+    for name in (prev_selected or []):
+        if valid_set is not None and name not in valid_set:
+            continue
+        if name in visible_set:
+            if name in checked_set and name not in merged:
+                merged.append(name)
+        elif name not in merged:
+            merged.append(name)
+    for name in checked_list:
+        if (valid_set is None or name in valid_set) and name not in merged:
+            merged.append(name)
+    return merged
+
+
+def _short_model_name(name: str) -> str:
+    if name.startswith("[") and "] " in name:
+        return name.partition("] ")[2]
+    return name
+
+
+def _md_inline_code(text: str) -> str:
+    """以 Markdown 行內程式碼包覆模型名稱，避免檔名底線或特殊字元破壞排版。"""
+    clean = str(text).replace("`", "'")
+    return f"`{clean}`"
+
+
+def _selected_summary_update(selected: List[str], visible_names: List[str]):
+    visible_set = set(visible_names)
+    hidden = [m for m in selected if m not in visible_set]
+    if not hidden:
+        return gr.update(value="", visible=False)
+    text = COMFY_MSS_SELECTED_SUMMARY_TEMPLATE.format(
+        len(selected),
+        "、".join(_md_inline_code(_short_model_name(m)) for m in selected),
+    )
+    return gr.update(value=text, visible=True)
 
 
 def _choice_label(info: Dict[str, Any]) -> str:
@@ -361,7 +477,10 @@ class MssSeparationView(ComfyUIBaseView):
         super().__init__(name="comfy_mss", icon="🎵", title="comfyUI: pymss audio separation")
         self.tabs: Optional[gr.Tabs] = None
         self.input_audio: Optional[gr.Audio] = None
+        self.model_category: Optional[gr.Radio] = None
         self.model_group: Optional[gr.CheckboxGroup] = None
+        self.selected_summary: Optional[gr.Markdown] = None
+        self.selected_models_state: Optional[gr.JSON] = None
         self.refresh_models_btn: Optional[gr.Button] = None
         self.stem_select: Optional[gr.Dropdown] = None
         self.ensemble_type: Optional[gr.Dropdown] = None
@@ -396,12 +515,16 @@ class MssSeparationView(ComfyUIBaseView):
         self.admin_tab = ComfyMssAdminTab()
 
     @staticmethod
-    def _model_choices() -> List[Any]:
-        return [(_choice_label(m), m["name"]) for m in list_pymss_models()]
+    def _model_choices(category: str = CATEGORY_ALL) -> List[Any]:
+        filtered = _filter_models_by_category(list_pymss_models(), category)
+        return [(_choice_label(m), m["name"]) for m in filtered]
 
     def render(self, session_ctx: Any) -> gr.Column:
         models_info = list_pymss_models()
-        choices = [(_choice_label(m), m["name"]) for m in models_info]
+        ordered_models = _filter_models_by_category(models_info, CATEGORY_ALL)
+        choices = [(_choice_label(m), m["name"]) for m in ordered_models]
+        cat_choices = _category_choices(models_info)
+        default_selected = _default_checked(models_info)
         with gr.Column(visible=True) as self.container:
             with gr.Tabs() as self.tabs:
                 with gr.Tab(COMFY_MSS_TAB_SEPARATE):
@@ -414,12 +537,20 @@ class MssSeparationView(ComfyUIBaseView):
                                 label=COMFY_MSS_INPUT_AUDIO_LABEL,
                                 type="filepath",
                             )
+                            self.selected_models_state = gr.JSON(value=list(default_selected), visible=False)
+                            self.model_category = gr.Radio(
+                                choices=cat_choices,
+                                value=CATEGORY_ALL,
+                                label=COMFY_MSS_CATEGORY_LABEL,
+                                visible=len(cat_choices) > 2,
+                            )
                             self.model_group = gr.CheckboxGroup(
                                 choices=choices,
-                                value=_default_checked(models_info),  # 預設勾 mel-band-roformer Deux
+                                value=list(default_selected),  # 預設勾 mel-band-roformer Deux
                                 label=COMFY_MSS_MODELS_LABEL,
                                 info=COMFY_MSS_MODELS_INFO if choices else COMFY_MSS_MODELS_NOT_READY,
                             )
+                            self.selected_summary = gr.Markdown("", visible=False)
                             with gr.Row():
                                 self.refresh_models_btn = gr.Button(
                                     COMFY_MSS_REFRESH_MODELS_BTN,
@@ -504,13 +635,14 @@ class MssSeparationView(ComfyUIBaseView):
                 self.admin_tab.render(session_ctx)
         return self.container
 
-    def _selection_updates(self, selected: List[str]):
+    def _selection_updates(self, selected: List[str], models: Optional[List[Dict[str, Any]]] = None):
         """
         勾選模型清單改變 → 單模型：伴奏軌下拉（人聲軌固定輸出，只挑伴奏要哪條；
         純人聲模型沒有伴奏軌就整個隐藏）；多模型：集成演算法＋權重滑桿。
         """
         selected = selected or []
-        ready = {m["name"]: m for m in list_pymss_models()}
+        scanned = models if models is not None else list_pymss_models()
+        ready = {m["name"]: m for m in scanned}
         stem_updates = gr.update(choices=[], value=None, visible=False)
         if len(selected) == 1:
             info = ready.get(selected[0])
@@ -540,32 +672,110 @@ class MssSeparationView(ComfyUIBaseView):
         )
         return (stem_updates, ens_update, weight_row_update, note_update, *slider_updates)
 
-    def refresh_choices_update(self, current: Optional[List[str]]):
+    def refresh_choices_update(self, current: Optional[List[str]], category: str = CATEGORY_ALL):
+        """單元件刷新輔助方法（保留供外部／既有測試呼叫）。"""
         models = list_pymss_models()
-        names = [m["name"] for m in models]
+        filtered = _filter_models_by_category(models, category)
+        names = [m["name"] for m in filtered]
         keep = [s for s in (current or []) if s in names]
-        return gr.update(choices=[(_choice_label(m), m["name"]) for m in models], value=keep)
+        return gr.update(
+            choices=[(_choice_label(m), m["name"]) for m in filtered],
+            value=keep,
+            info=COMFY_MSS_MODELS_INFO if models else COMFY_MSS_MODELS_NOT_READY,
+        )
+
+    def _on_category_change(self, category: Optional[str], selected_state: Optional[List[str]]):
+        models = list_pymss_models()
+        filtered = _filter_models_by_category(models, category)
+        visible_names = [m["name"] for m in filtered]
+        selected = list(selected_state or [])
+        visible_checked = [m for m in selected if m in visible_names]
+        return (
+            gr.update(
+                choices=[(_choice_label(m), m["name"]) for m in filtered],
+                value=visible_checked,
+                info=COMFY_MSS_MODELS_INFO if models else COMFY_MSS_MODELS_NOT_READY,
+            ),
+            _selected_summary_update(selected, visible_names),
+        )
+
+    def _on_model_group_change(
+        self,
+        visible_checked: Optional[List[str]],
+        category: Optional[str],
+        selected_state: Optional[List[str]],
+    ):
+        models = list_pymss_models()
+        all_names = [m["name"] for m in models]
+        filtered = _filter_models_by_category(models, category)
+        visible_names = [m["name"] for m in filtered]
+        merged = _merge_category_selection(selected_state, visible_checked, visible_names, all_names)
+        summary_upd = _selected_summary_update(merged, visible_names)
+        return (merged, summary_upd, *self._selection_updates(merged, models=models))
+
+    def _on_refresh_models(self, category: Optional[str], selected_state: Optional[List[str]]):
+        models = list_pymss_models()
+        all_names = [m["name"] for m in models]
+        cat_choices = _category_choices(models)
+        valid_cats = [c[1] for c in cat_choices]
+        active_cat = category if category in valid_cats else CATEGORY_ALL
+        filtered = _filter_models_by_category(models, active_cat)
+        visible_names = [m["name"] for m in filtered]
+        keep_all = [m for m in (selected_state or []) if m in all_names]
+        visible_checked = [m for m in keep_all if m in visible_names]
+        cat_upd = gr.update(choices=cat_choices, value=active_cat, visible=len(cat_choices) > 2)
+        group_upd = gr.update(
+            choices=[(_choice_label(m), m["name"]) for m in filtered],
+            value=visible_checked,
+            info=COMFY_MSS_MODELS_INFO if models else COMFY_MSS_MODELS_NOT_READY,
+        )
+        summary_upd = _selected_summary_update(keep_all, visible_names)
+        return (cat_upd, group_upd, keep_all, summary_upd, *self._selection_updates(keep_all, models=models))
 
     def register_events(self, session_ctx: Any, poll_timer: Optional[gr.Timer] = None) -> None:
         weight_outs = list(self.weight_sliders)
-        if self.model_group:
-            self.model_group.change(
-                self._selection_updates,
-                inputs=[self.model_group],
-                outputs=[self.stem_select, self.ensemble_type, self.weights_row, self.weights_note, *weight_outs],
+        if self.model_category and self.model_group and self.selected_models_state and self.selected_summary:
+            self.model_category.input(
+                self._on_category_change,
+                inputs=[self.model_category, self.selected_models_state],
+                outputs=[self.model_group, self.selected_summary],
+            )
+            self.model_group.input(
+                self._on_model_group_change,
+                inputs=[self.model_group, self.model_category, self.selected_models_state],
+                outputs=[
+                    self.selected_models_state,
+                    self.selected_summary,
+                    self.stem_select,
+                    self.ensemble_type,
+                    self.weights_row,
+                    self.weights_note,
+                    *weight_outs,
+                ],
             )
 
-        if self.refresh_models_btn:
+        if self.refresh_models_btn and self.model_category and self.model_group and self.selected_models_state and self.selected_summary:
             self.refresh_models_btn.click(
-                lambda current: self.refresh_choices_update(current),
-                inputs=[self.model_group],
-                outputs=[self.model_group],
+                self._on_refresh_models,
+                inputs=[self.model_category, self.selected_models_state],
+                outputs=[
+                    self.model_category,
+                    self.model_group,
+                    self.selected_models_state,
+                    self.selected_summary,
+                    self.stem_select,
+                    self.ensemble_type,
+                    self.weights_row,
+                    self.weights_note,
+                    *weight_outs,
+                ],
             )
 
         def generate_wrapper(audio_file, selected_models, inst_choice, ensemble_type,
                              w1, w2, w3, output_format, sample_rate,
                              wav_bd, flac_bd, mp3_br, batch_size, overlap_size, chunk_size,
                              tta, normalize, standardize, session_task, device_id):
+            selected_models = [str(m) for m in selected_models] if isinstance(selected_models, list) else []
             weights = [w1, w2, w3]
             output_opts = {
                 "format": output_format,
@@ -606,7 +816,7 @@ class MssSeparationView(ComfyUIBaseView):
                 generate_wrapper,
                 inputs=[
                     self.input_audio,
-                    self.model_group,
+                    self.selected_models_state,
                     self.stem_select,
                     self.ensemble_type,
                     self.weight_sliders[0],
@@ -717,11 +927,21 @@ class MssSeparationView(ComfyUIBaseView):
             )
 
         # 管理分頁的重新掃描按鈕也順帶刷新生成頁的模型清單
-        if self.admin_tab.scan_btn:
+        if self.admin_tab.scan_btn and self.model_category and self.model_group and self.selected_models_state and self.selected_summary:
             self.admin_tab.scan_btn.click(
-                lambda current: self.refresh_choices_update(current),
-                inputs=[self.model_group],
-                outputs=[self.model_group],
+                self._on_refresh_models,
+                inputs=[self.model_category, self.selected_models_state],
+                outputs=[
+                    self.model_category,
+                    self.model_group,
+                    self.selected_models_state,
+                    self.selected_summary,
+                    self.stem_select,
+                    self.ensemble_type,
+                    self.weights_row,
+                    self.weights_note,
+                    *weight_outs,
+                ],
             )
 
         self.history_gallery.register_events(session_ctx.device_id_state)
