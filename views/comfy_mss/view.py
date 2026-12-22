@@ -35,12 +35,24 @@ from config import (
 )
 from core.comfy_client import check_server, upload_media_file
 from task_manager import task_manager, Task
+from utils.audio_downloader import (
+    AudioDownloadError,
+    cancel_device_downloads,
+    download_audio_from_url,
+    has_active_device_download,
+    register_device_download_cancel,
+    unregister_device_download_cancel,
+)
 from utils.logger import get_logger
 from ui_text import (
     COMFY_MSS_TAB_SEPARATE,
     COMFY_MSS_HEADING,
     COMFY_MSS_INTRO,
     COMFY_MSS_INPUT_AUDIO_LABEL,
+    COMFY_MSS_URL_LABEL,
+    COMFY_MSS_URL_PLACEHOLDER,
+    COMFY_MSS_URL_DOWNLOAD_BTN,
+    COMFY_MSS_URL_CANCEL_BTN,
     COMFY_MSS_CATEGORY_LABEL,
     COMFY_MSS_CATEGORY_ALL,
     COMFY_MSS_CATEGORY_LABELS,
@@ -78,6 +90,17 @@ from ui_text import (
     COMFY_MSS_MSG_UPLOAD_FAILED,
     COMFY_MSS_MSG_MODEL_MISSING,
     COMFY_MSS_MSG_STOPPED,
+    COMFY_MSS_MSG_URL_EMPTY,
+    COMFY_MSS_MSG_URL_DOWNLOADING,
+    COMFY_MSS_MSG_URL_READY,
+    COMFY_MSS_MSG_URL_INVALID,
+    COMFY_MSS_MSG_URL_BLOCKED,
+    COMFY_MSS_MSG_YTDLP_MISSING,
+    COMFY_MSS_MSG_URL_TIMEOUT,
+    COMFY_MSS_MSG_URL_NO_FILE,
+    COMFY_MSS_MSG_URL_BUSY,
+    COMFY_MSS_MSG_URL_CANCELLED,
+    COMFY_MSS_MSG_URL_FAILED,
     COMFY_MSS_STEM_INFO,
     COMFY_MSS_PLAYER_TITLE,
     COMFY_MSS_MIX_LEFT,
@@ -359,6 +382,70 @@ def build_mss_player_html(task: Task, *, check_exists: bool = False) -> str:
     )
 
 
+def _format_download_error(exc: AudioDownloadError) -> str:
+    """將 AudioDownloadError 結構化錯誤碼映射為已跳脫的 UI 錯誤文案。"""
+    code_map = {
+        "EMPTY_URL": COMFY_MSS_MSG_URL_EMPTY,
+        "INVALID_URL": COMFY_MSS_MSG_URL_INVALID,
+        "BLOCKED_HOST": COMFY_MSS_MSG_URL_BLOCKED,
+        "YTDLP_NOT_FOUND": COMFY_MSS_MSG_YTDLP_MISSING,
+        "TIMEOUT": COMFY_MSS_MSG_URL_TIMEOUT,
+        "NO_OUTPUT_FILE": COMFY_MSS_MSG_URL_NO_FILE,
+        "BUSY": COMFY_MSS_MSG_URL_BUSY,
+        "CANCELLED": COMFY_MSS_MSG_STOPPED,
+    }
+    if exc.code in code_map:
+        return code_map[exc.code]
+    safe_detail = _html.escape(str(exc.detail or "unknown error")[:200], quote=True)
+    return COMFY_MSS_MSG_URL_FAILED.format(safe_detail)
+
+
+def _build_url_status_html(msg: str) -> str:
+    """獨立顯示於影片連結列下方的下載狀態提示（不受 poll_progress 輪詢覆蓋）。"""
+    return f'<div class="mss-url-status" style="font-size:0.88rem;line-height:1.4;margin:2px 0 6px;">{msg}</div>'
+
+
+def handle_mss_url_download(video_url: Optional[str], device_id: Optional[str] = None):
+    """
+    Generator：透過本機 yt-dlp 下載影片音檔並回填至輸入音訊欄位。
+    yield 二元組 (input_audio 更新, 獨立網址下載狀態 HTML)。
+    """
+    no_update = gr.update()
+    if get_server_status() == SERVER_STATUS_UPDATING:
+        yield no_update, gr.update(value=_build_url_status_html(COMFY_MSS_MSG_SERVER_UPDATING), visible=True)
+        return
+
+    raw_url = str(video_url or "").strip()
+    if not raw_url:
+        yield no_update, gr.update(value=_build_url_status_html(COMFY_MSS_MSG_URL_EMPTY), visible=True)
+        return
+
+    yield no_update, gr.update(value=_build_url_status_html(COMFY_MSS_MSG_URL_DOWNLOADING), visible=True)
+    cancel_ev = register_device_download_cancel(device_id, scope="manual")
+    try:
+        audio_path = download_audio_from_url(raw_url, cancel_event=cancel_ev)
+    except AudioDownloadError as e:
+        msg = COMFY_MSS_MSG_URL_CANCELLED if e.code == "CANCELLED" else _format_download_error(e)
+        yield no_update, gr.update(value=_build_url_status_html(msg), visible=True)
+        return
+    except Exception as e:
+        logger.error("Unexpected error downloading audio from URL: %s", e)
+        safe_err = _html.escape(str(e)[:200], quote=True)
+        yield no_update, gr.update(
+            value=_build_url_status_html(COMFY_MSS_MSG_URL_FAILED.format(safe_err)),
+            visible=True,
+        )
+        return
+    finally:
+        unregister_device_download_cancel(device_id, cancel_ev, scope="manual")
+
+    safe_name = _html.escape(_basename(audio_path), quote=True)
+    yield audio_path, gr.update(
+        value=_build_url_status_html(COMFY_MSS_MSG_URL_READY.format(safe_name)),
+        visible=True,
+    )
+
+
 def handle_mss_generate(
     audio_file: Optional[str],
     selected_models: Optional[List[str]],
@@ -369,6 +456,7 @@ def handle_mss_generate(
     params: Dict[str, Any],
     device_id: Optional[str] = None,
     current_session_task: Optional[str] = None,
+    video_url: Optional[str] = None,
 ):
     """
     Generator：上傳音訊 → 建 MSS 任務（單模型或集成，人聲＋伴奏雙軌）→ 輪詢到完成。
@@ -382,7 +470,8 @@ def handle_mss_generate(
         yield build_progress_html(COMFY_MSS_MSG_SERVER_UPDATING), no_update, no_update, current_session_task, device_id
         return
 
-    if not audio_file:
+    raw_url = str(video_url or "").strip()
+    if not audio_file and not raw_url:
         yield build_progress_html(COMFY_MSS_MSG_NO_AUDIO), no_update, no_update, current_session_task, device_id
         return
 
@@ -418,6 +507,25 @@ def handle_mss_generate(
         ensemble_type = ensemble_type if ensemble_type in ENSEMBLE_TYPES else "avg_wave"
 
     ensemble = None if single else {"type": ensemble_type, "weights": list(weights or [])}
+
+    if not audio_file and raw_url:
+        yield build_progress_html(COMFY_MSS_MSG_URL_DOWNLOADING), no_update, no_update, current_session_task, device_id
+        cancel_ev = register_device_download_cancel(device_id)
+        try:
+            audio_file = download_audio_from_url(raw_url, cancel_event=cancel_ev)
+        except AudioDownloadError as e:
+            yield build_progress_html(_format_download_error(e)), no_update, no_update, current_session_task, device_id
+            return
+        except Exception as e:
+            logger.error("Unexpected error downloading audio before separation: %s", e)
+            safe_err = _html.escape(str(e)[:200], quote=True)
+            yield build_progress_html(COMFY_MSS_MSG_URL_FAILED.format(safe_err)), no_update, no_update, current_session_task, device_id
+            return
+        finally:
+            unregister_device_download_cancel(device_id, cancel_ev)
+        if cancel_ev.is_set():
+            yield build_progress_html(COMFY_MSS_MSG_STOPPED), no_update, no_update, current_session_task, device_id
+            return
 
     yield build_progress_html(COMFY_MSS_MSG_UPLOADING), no_update, no_update, current_session_task, device_id
     try:
@@ -477,6 +585,10 @@ class MssSeparationView(ComfyUIBaseView):
         super().__init__(name="comfy_mss", icon="🎵", title="comfyUI: pymss audio separation")
         self.tabs: Optional[gr.Tabs] = None
         self.input_audio: Optional[gr.Audio] = None
+        self.video_url_input: Optional[gr.Textbox] = None
+        self.download_url_btn: Optional[gr.Button] = None
+        self.cancel_url_btn: Optional[gr.Button] = None
+        self.url_status: Optional[gr.HTML] = None
         self.model_category: Optional[gr.Radio] = None
         self.model_group: Optional[gr.CheckboxGroup] = None
         self.selected_summary: Optional[gr.Markdown] = None
@@ -537,6 +649,27 @@ class MssSeparationView(ComfyUIBaseView):
                                 label=COMFY_MSS_INPUT_AUDIO_LABEL,
                                 type="filepath",
                             )
+                            with gr.Row():
+                                self.video_url_input = gr.Textbox(
+                                    value="",
+                                    label=COMFY_MSS_URL_LABEL,
+                                    placeholder=COMFY_MSS_URL_PLACEHOLDER,
+                                    lines=1,
+                                    max_lines=1,
+                                    scale=4,
+                                )
+                                self.download_url_btn = gr.Button(
+                                    COMFY_MSS_URL_DOWNLOAD_BTN,
+                                    variant="secondary",
+                                    scale=1,
+                                )
+                                self.cancel_url_btn = gr.Button(
+                                    COMFY_MSS_URL_CANCEL_BTN,
+                                    variant="stop",
+                                    visible=False,
+                                    scale=1,
+                                )
+                            self.url_status = gr.HTML(value="", visible=False)
                             self.selected_models_state = gr.JSON(value=list(default_selected), visible=False)
                             self.model_category = gr.Radio(
                                 choices=cat_choices,
@@ -771,10 +904,45 @@ class MssSeparationView(ComfyUIBaseView):
                 ],
             )
 
+        if self.download_url_btn and self.cancel_url_btn and self.video_url_input and self.url_status:
+            for trigger, api_name in (
+                (self.download_url_btn.click, "handle_mss_url_download"),
+                (self.video_url_input.submit, None),
+            ):
+                trigger(
+                    lambda: (gr.update(visible=False), gr.update(visible=True)),
+                    outputs=[self.download_url_btn, self.cancel_url_btn],
+                ).then(
+                    handle_mss_url_download,
+                    inputs=[self.video_url_input, session_ctx.device_id_state],
+                    outputs=[self.input_audio, self.url_status],
+                    api_name=api_name,
+                    concurrency_limit=2,
+                    concurrency_id="mss_url_download",
+                ).then(
+                    lambda: (gr.update(visible=True), gr.update(visible=False)),
+                    outputs=[self.download_url_btn, self.cancel_url_btn],
+                )
+
+            def handle_cancel_url_download(device_id):
+                cancel_device_downloads(device_id, scope="manual")
+                return (
+                    gr.update(value=_build_url_status_html(COMFY_MSS_MSG_URL_CANCELLED), visible=True),
+                    gr.update(visible=True),
+                    gr.update(visible=False),
+                )
+
+            self.cancel_url_btn.click(
+                handle_cancel_url_download,
+                inputs=[session_ctx.device_id_state],
+                outputs=[self.url_status, self.download_url_btn, self.cancel_url_btn],
+                api_name="handle_cancel_mss_url_download",
+            )
+
         def generate_wrapper(audio_file, selected_models, inst_choice, ensemble_type,
                              w1, w2, w3, output_format, sample_rate,
                              wav_bd, flac_bd, mp3_br, batch_size, overlap_size, chunk_size,
-                             tta, normalize, standardize, session_task, device_id):
+                             tta, normalize, standardize, session_task, device_id, video_url=""):
             selected_models = [str(m) for m in selected_models] if isinstance(selected_models, list) else []
             weights = [w1, w2, w3]
             output_opts = {
@@ -805,6 +973,7 @@ class MssSeparationView(ComfyUIBaseView):
                 params=params,
                 device_id=device_id,
                 current_session_task=session_task,
+                video_url=video_url,
             ):
                 yield progress_html, player_html, shown_id, task_id, dev_id
 
@@ -835,6 +1004,7 @@ class MssSeparationView(ComfyUIBaseView):
                     self.standardize_toggle,
                     session_ctx.session_task_state,
                     session_ctx.device_id_state,
+                    self.video_url_input,
                 ],
                 outputs=[
                     self.status,
@@ -851,6 +1021,7 @@ class MssSeparationView(ComfyUIBaseView):
             )
 
         def handle_stop(device_id):
+            cancel_device_downloads(device_id, scope="generate")
             task_manager.interrupt_device_tasks(device_id, module=Task.MODULE_COMFY_MSS)
             return (
                 build_progress_html(COMFY_MSS_MSG_STOPPED),
@@ -869,7 +1040,7 @@ class MssSeparationView(ComfyUIBaseView):
         def poll_progress(device_id, session_task_id, shown_id):
             # 六個輸出：進度、播放器 HTML、已顯示任務 id、生成鈕、停止鈕、歷史下拉
             idle = (gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), gr.update())
-            if not device_id:
+            if not device_id or has_active_device_download(device_id, scope="generate"):
                 return idle
             task = task_manager.get_active_task_for_device(device_id, module=Task.MODULE_COMFY_MSS)
             if not task:

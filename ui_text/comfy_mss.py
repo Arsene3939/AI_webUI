@@ -7,8 +7,12 @@ comfy-mss 音訊分離頁（/comfy_mss，Spec 2026-11-21 兩頁新增）的 UI �
 # ── 分離分頁 ────────────────────────────────────────────────────────────────
 COMFY_MSS_TAB_SEPARATE = "🎵 音訊分離"
 COMFY_MSS_HEADING = "### 🎵 音訊分離 (Music Source Separation)"
-COMFY_MSS_INTRO = "上傳歌曲音訊，選一個模型提取人聲或伴奏；勾選兩個以上模型會自動進入集成（ensemble）模式，合併多重分離結果，人聲更乾淨。"
+COMFY_MSS_INTRO = "上傳歌曲音訊或貼上影片連結（本機 yt-dlp 下載），選一個模型提取人聲或伴奏；勾選兩個以上模型會自動進入集成（ensemble）模式，合併多重分離結果，人聲更乾淨。"
 COMFY_MSS_INPUT_AUDIO_LABEL = "上傳音訊檔案"
+COMFY_MSS_URL_LABEL = "或貼上影片連結（本機 yt-dlp 下載音檔）"
+COMFY_MSS_URL_PLACEHOLDER = "貼上 YouTube、Bilibili 等影片網址，下載完成即可直接開始分離"
+COMFY_MSS_URL_DOWNLOAD_BTN = "⬇️ 下載音檔"
+COMFY_MSS_URL_CANCEL_BTN = "🛑 取消下載"
 COMFY_MSS_MODELS_LABEL = "分離模型（勾 1 個＝單模型分離；勾 2 個以上＝集成模式）"
 COMFY_MSS_MODELS_INFO = "清單只顯示已下載好的模型；缺模型時把檔案放進 pymss 模型資料夾後按「重新掃描模型」"
 COMFY_MSS_CATEGORY_LABEL = "模型分類"
@@ -76,6 +80,19 @@ COMFY_MSS_MSG_UPLOADING = "⚡ 前處理中：正在上傳音訊至 ComfyUI 後�
 COMFY_MSS_MSG_UPLOAD_FAILED = "❌ 音訊上傳失敗: {}"
 COMFY_MSS_MSG_MODEL_MISSING = "❌ 模型「{}」已不在就緒清單中（檔案可能被移走），請按重新掃描後確認"
 COMFY_MSS_MSG_STOPPED = "⚠️ 音訊分離任務已中斷"
+
+# yt-dlp 影片連結下載進度／錯誤訊息
+COMFY_MSS_MSG_URL_EMPTY = "❌ 請先貼上影片連結"
+COMFY_MSS_MSG_URL_DOWNLOADING = "⏳ 正在透過本機 yt-dlp 下載音檔..."
+COMFY_MSS_MSG_URL_READY = "✅ 音檔下載完成：{}，可直接開始音訊分離"
+COMFY_MSS_MSG_URL_INVALID = "❌ 影片連結格式無效，僅支援 http:// 或 https:// 公開網址"
+COMFY_MSS_MSG_URL_BLOCKED = "❌ 基於安全限制，不支援存取本機、內網或無法解析的網址"
+COMFY_MSS_MSG_YTDLP_MISSING = "❌ 找不到本機 yt-dlp 指令，請先安裝 yt-dlp 並確認已加入 PATH"
+COMFY_MSS_MSG_URL_TIMEOUT = "❌ yt-dlp 下載逾時，請稍後再試或改用手動上傳音檔"
+COMFY_MSS_MSG_URL_NO_FILE = "❌ yt-dlp 未產生有效音訊檔案，請確認該連結包含音訊或檔案大小未超過上限"
+COMFY_MSS_MSG_URL_BUSY = "⏳ 目前同時下載任務已達上限，請稍候再試"
+COMFY_MSS_MSG_URL_CANCELLED = "⚠️ 音檔下載已取消"
+COMFY_MSS_MSG_URL_FAILED = "❌ yt-dlp 下載音檔失敗：{}"
 
 # 任務輪詢階段文案（task_manager/comfy_progress.py；區別於影片模組的「合成影片／儲存影片」）
 COMFY_MSS_TASK_MSG_SAMPLING_STEPS = "⚡ 音訊分離中: {}/{} 步"
