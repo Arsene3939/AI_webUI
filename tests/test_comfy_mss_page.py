@@ -811,10 +811,12 @@ class TestModelCategoryFilter:
             view.register_events(ctx)
 
         params = demo.get_api_info()["named_endpoints"]["/handle_mss_generate"]["parameters"]
-        assert len(params) == 20
+        assert len(params) == 21
         assert params[0]["parameter_name"] == "audio_file"
         assert params[1]["parameter_name"] == "selected_models"
         assert params[2]["parameter_name"] == "inst_choice"
+        assert params[20]["parameter_name"] == "video_url"
+        assert params[20]["parameter_has_default"] is True
 
     def test_category_and_group_bind_input_not_change_and_scan_once(self, monkeypatch):
         """確認分類與勾選改綁 .input 避免連鎖觸發，且單次異動只掃描一次磁碟。"""
@@ -1137,3 +1139,254 @@ eval(m[0]);
         env = dict(os.environ, MSS_HEAD_SCRIPT=scripts[0])
         res = subprocess.run([node_bin, "-e", harness], env=env, capture_output=True, text=True)
         assert res.returncode == 0, f"Node harness failed: {res.stderr}"
+
+
+class TestMssUrlDownload:
+    @staticmethod
+    def _status_val(update_obj):
+        return update_obj["value"] if isinstance(update_obj, dict) else update_obj
+
+    def test_url_download_updating_blocked(self, monkeypatch):
+        import views.comfy_mss.view as vw
+        from ui_text import COMFY_MSS_MSG_SERVER_UPDATING
+
+        monkeypatch.setattr(vw, "get_server_status", lambda: config.SERVER_STATUS_UPDATING)
+        out = list(vw.handle_mss_url_download("https://example.com/watch?v=1"))
+        assert COMFY_MSS_MSG_SERVER_UPDATING in self._status_val(out[-1][1])
+
+    def test_url_download_empty_rejected(self, monkeypatch):
+        import views.comfy_mss.view as vw
+        from ui_text import COMFY_MSS_MSG_URL_EMPTY
+
+        monkeypatch.setattr(vw, "get_server_status", lambda: config.SERVER_STATUS_OK)
+        out = list(vw.handle_mss_url_download("   "))
+        assert COMFY_MSS_MSG_URL_EMPTY in self._status_val(out[-1][1])
+
+    def test_url_download_success_populates_audio_and_escapes_filename(self, monkeypatch, tmp_path):
+        import views.comfy_mss.view as vw
+        from ui_text import COMFY_MSS_MSG_URL_DOWNLOADING
+
+        monkeypatch.setattr(vw, "get_server_status", lambda: config.SERVER_STATUS_OK)
+        dl_path = tmp_path / "Song <img src=x>.mp3"
+        dl_path.write_bytes(b"mp3")
+        monkeypatch.setattr(vw, "download_audio_from_url", lambda url, cancel_event=None: str(dl_path))
+
+        out = list(vw.handle_mss_url_download("https://example.com/watch?v=1"))
+        assert len(out) == 2
+        assert COMFY_MSS_MSG_URL_DOWNLOADING in self._status_val(out[0][1])
+        assert out[1][0] == str(dl_path)
+        final_html = self._status_val(out[1][1])
+        assert "<img" not in final_html
+        assert "&lt;img" in final_html
+
+    def test_url_download_structured_errors_and_escaping(self, monkeypatch):
+        import views.comfy_mss.view as vw
+        from utils.audio_downloader import AudioDownloadError
+        from ui_text import (
+            COMFY_MSS_MSG_URL_BLOCKED,
+            COMFY_MSS_MSG_URL_BUSY,
+            COMFY_MSS_MSG_YTDLP_MISSING,
+            COMFY_MSS_MSG_URL_TIMEOUT,
+        )
+
+        monkeypatch.setattr(vw, "get_server_status", lambda: config.SERVER_STATUS_OK)
+
+        for code, expected in (
+            ("BLOCKED_HOST", COMFY_MSS_MSG_URL_BLOCKED),
+            ("YTDLP_NOT_FOUND", COMFY_MSS_MSG_YTDLP_MISSING),
+            ("TIMEOUT", COMFY_MSS_MSG_URL_TIMEOUT),
+            ("BUSY", COMFY_MSS_MSG_URL_BUSY),
+        ):
+            def _raise(url, cancel_event=None, c=code):
+                raise AudioDownloadError(c, "detail")
+
+            monkeypatch.setattr(vw, "download_audio_from_url", _raise)
+            out = list(vw.handle_mss_url_download("https://example.com/v"))
+            assert expected in self._status_val(out[-1][1])
+
+        def _raise_xss(url, cancel_event=None):
+            raise AudioDownloadError("DOWNLOAD_FAILED", "<img src=x onerror=alert(1)>")
+
+        monkeypatch.setattr(vw, "download_audio_from_url", _raise_xss)
+        out = list(vw.handle_mss_url_download("https://example.com/v"))
+        final_html = self._status_val(out[-1][1])
+        assert "<img" not in final_html
+        assert "&lt;img" in final_html
+
+    def test_generate_auto_downloads_when_only_video_url_provided(self, monkeypatch, dummy_audio_file):
+        import os
+
+        vw = _wire(monkeypatch, scan=_models(M1))
+        captured = _capture_start(monkeypatch)
+        called_urls = []
+
+        def fake_dl(url, cancel_event=None):
+            called_urls.append(url)
+            return dummy_audio_file
+
+        monkeypatch.setattr(vw, "download_audio_from_url", fake_dl)
+
+        out = list(
+            vw.handle_mss_generate(
+                None,
+                ["becruily_deux"],
+                video_url="https://example.com/watch?v=abc",
+                **GEN_ARGS,
+            )
+        )
+        assert called_urls == ["https://example.com/watch?v=abc"]
+        assert "task" in captured
+        assert captured["task"].params["source_filename"] == os.path.basename(dummy_audio_file)
+        assert "data-mss-player" in out[-1][1]
+
+    def test_generate_does_not_download_when_audio_file_already_present(self, monkeypatch, dummy_audio_file):
+        vw = _wire(monkeypatch, scan=_models(M1))
+        _capture_start(monkeypatch)
+
+        def fail_dl(url, cancel_event=None):
+            raise AssertionError("Should not invoke yt-dlp when audio_file is already provided")
+
+        monkeypatch.setattr(vw, "download_audio_from_url", fail_dl)
+
+        out = list(
+            vw.handle_mss_generate(
+                dummy_audio_file,
+                ["becruily_deux"],
+                video_url="https://example.com/watch?v=abc",
+                **GEN_ARGS,
+            )
+        )
+        assert "data-mss-player" in out[-1][1]
+
+    def test_generate_checks_server_before_downloading_url(self, monkeypatch):
+        vw = _wire(monkeypatch, scan=_models(M1))
+        monkeypatch.setattr(vw, "check_server", lambda: (False, "offline"))
+
+        def fail_dl(url, cancel_event=None):
+            raise AssertionError("Should not download when ComfyUI server is offline")
+
+        monkeypatch.setattr(vw, "download_audio_from_url", fail_dl)
+
+        out = list(
+            vw.handle_mss_generate(
+                None,
+                ["becruily_deux"],
+                video_url="https://example.com/watch?v=abc",
+                **GEN_ARGS,
+            )
+        )
+        assert COMFY_MSS_MSG_SERVER_OFFLINE.format("offline") in out[-1][0]
+
+    def test_generate_cancel_during_auto_download_prevents_upload_and_task(self, monkeypatch):
+        import views.comfy_mss.view as vw
+        from utils.audio_downloader import AudioDownloadError, cancel_device_downloads
+        from ui_text import COMFY_MSS_MSG_STOPPED
+
+        vw = _wire(monkeypatch, scan=_models(M1))
+        uploaded = []
+        monkeypatch.setattr(vw, "upload_media_file", lambda path: uploaded.append(path))
+
+        def fake_dl(url, cancel_event=None):
+            assert cancel_event is not None
+            assert cancel_device_downloads("dev_msstest") == 1
+            assert cancel_event.is_set()
+            raise AudioDownloadError("CANCELLED", "cancelled")
+
+        monkeypatch.setattr(vw, "download_audio_from_url", fake_dl)
+
+        out = list(
+            vw.handle_mss_generate(
+                None,
+                ["becruily_deux"],
+                video_url="https://example.com/watch?v=cancel",
+                **GEN_ARGS,
+            )
+        )
+        assert COMFY_MSS_MSG_STOPPED in out[-1][0]
+        assert uploaded == []
+        assert task_manager.get_all_tasks() == []
+
+    def test_view_renders_url_components_and_isolates_url_status_from_poll_timer(self, monkeypatch):
+        import views.comfy_mss.view as vw
+        from core.session_context import SessionContext
+
+        monkeypatch.setattr(vw, "list_pymss_models", _models(M1))
+        with gr.Blocks() as demo:
+            ctx = SessionContext()
+            ctx.render()
+            timer = gr.Timer(value=1.0)
+            view = vw.MssSeparationView()
+            view.render(ctx)
+            view.register_events(ctx, poll_timer=timer)
+            assert view.video_url_input is not None
+            assert view.download_url_btn is not None
+            assert view.url_status is not None
+            # 確認 poll_timer 綁定的輸出不包含 url_status（不會覆蓋下載進度/錯誤訊息）
+            timer_deps = [d for d in demo.fns.values() if any(t[0] == timer._id for t in d.targets)]
+            assert timer_deps
+            for dep in timer_deps:
+                assert view.url_status._id not in [b._id for b in dep.outputs]
+
+    def test_manual_url_download_can_be_cancelled(self, monkeypatch):
+        import views.comfy_mss.view as vw
+        from utils.audio_downloader import AudioDownloadError, cancel_device_downloads
+        from ui_text import COMFY_MSS_MSG_URL_CANCELLED
+
+        monkeypatch.setattr(vw, "get_server_status", lambda: config.SERVER_STATUS_OK)
+
+        def fake_dl(url, cancel_event=None):
+            assert cancel_event is not None
+            assert cancel_device_downloads("dev_manual_cancel", scope="manual") == 1
+            assert cancel_event.is_set()
+            raise AudioDownloadError("CANCELLED", "cancelled")
+
+        monkeypatch.setattr(vw, "download_audio_from_url", fake_dl)
+        out = list(vw.handle_mss_url_download("https://example.com/v", device_id="dev_manual_cancel"))
+        assert COMFY_MSS_MSG_URL_CANCELLED in self._status_val(out[-1][1])
+
+    def test_poll_progress_returns_idle_during_active_download(self, monkeypatch):
+        import views.comfy_mss.view as vw
+        from core.session_context import SessionContext
+        from utils.audio_downloader import (
+            register_device_download_cancel,
+            unregister_device_download_cancel,
+        )
+
+        monkeypatch.setattr(vw, "list_pymss_models", _models(M1))
+        # 先建立一筆已完成舊任務，模擬 poll_progress 原本會回填舊狀態的情境
+        old_task = task_manager.create_task(
+            task_type="MSS",
+            module="comfy_mss",
+            prompt="old",
+            params={},
+            device_id="dev_poll_dl",
+        )
+        old_task.status = "completed"
+
+        with gr.Blocks() as demo:
+            ctx = SessionContext()
+            ctx.render()
+            timer = gr.Timer(value=1.0)
+            view = vw.MssSeparationView()
+            view.render(ctx)
+            view.register_events(ctx, poll_timer=timer)
+            timer_dep = next(d for d in demo.fns.values() if any(t[0] == timer._id for t in d.targets))
+            poll_fn = timer_dep.fn
+
+            assert view.cancel_url_btn is not None
+            # 1) 自動下載（scope="generate"）期間，poll_progress 應回傳 idle 避免覆蓋 status/stop_btn
+            ev_gen = register_device_download_cancel("dev_poll_dl", scope="generate")
+            try:
+                res = poll_fn("dev_poll_dl", old_task.task_id, old_task.task_id)
+                for item in res:
+                    assert isinstance(item, dict) and item.get("value") is None and "visible" not in item
+            finally:
+                unregister_device_download_cancel("dev_poll_dl", ev_gen, scope="generate")
+
+            # 2) 手動下載（scope="manual"）期間，poll_progress 不應被凍結，仍正常回報分離任務狀態
+            ev_man = register_device_download_cancel("dev_poll_dl", scope="manual")
+            try:
+                res2 = poll_fn("dev_poll_dl", old_task.task_id, old_task.task_id)
+                assert isinstance(res2[0], str)  # build_progress_html(old_task)
+            finally:
+                unregister_device_download_cancel("dev_poll_dl", ev_man, scope="manual")
