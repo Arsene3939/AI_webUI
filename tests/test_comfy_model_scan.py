@@ -69,6 +69,8 @@ class TestListPymssModels:
         by_name = {m["name"]: m for m in models}
         cat, cust = by_name["becruily_deux"], by_name["bs_polarformer"]
         assert cat["kind"] == "catalog" and cust["kind"] == "custom"
+        assert cat["primary_category"] == "" and cat["secondary_category"] == ""
+        assert cust["primary_category"] == "custom" and cust["secondary_category"] == ""
         assert cat["stems"] == ["Vocals", "Instrumental"]  # !!python/tuple 沒炸掉整份 YAML
         assert cat["model_type"] == "mel_band_roformer"    # model.num_bands
         assert cust["stems"] == ["vocals", "other"]
@@ -138,6 +140,8 @@ class TestPymssDisplayNames:
         # 條目 target_stem 覆蓋 YAML 值（後端節點實際輸出軌序以條目為準）
         assert m["stems"] == ["Vocals", "Instrumental"]
         assert m["kind"] == "catalog"
+        assert m["primary_category"] == "vocal"
+        assert m["secondary_category"] == "vocal_instrumental_dual"
 
     def test_basename_fallback_when_relpath_differs(self, tmp_path, monkeypatch):
         """模型被使用者搬到非官方路徑：relpath 對不上但檔名對得上 → 仍換顯示名。"""

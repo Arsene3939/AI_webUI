@@ -686,6 +686,167 @@ class TestSelectionLinkage:
         assert [c[1] for c in upd["choices"]] == ["becruily_deux", "bs_polarformer"]
 
 
+class TestModelCategoryFilter:
+    """MSS 模型分類篩選：依 primary_category / custom 分組、跨分類保留勾選與重新掃描同步。"""
+
+    M_VOC = {
+        "name": "[vocal/vocal_instrumental_dual] becruily_deux.ckpt",
+        "kind": "catalog",
+        "primary_category": "vocal",
+        "secondary_category": "vocal_instrumental_dual",
+        "model_type": "mel_band_roformer",
+        "stems": ["Vocals", "Instrumental"],
+    }
+    M_KAR = {
+        "name": "[karaoke] bs_roformer_karaoke_frazer_becruily.ckpt",
+        "kind": "catalog",
+        "primary_category": "karaoke",
+        "secondary_category": "",
+        "model_type": "bs_roformer",
+        "stems": ["Vocals"],
+    }
+    M_CUST = {
+        "name": "karaoke_bs_roformer_anvuew",
+        "kind": "custom",
+        "primary_category": "custom",
+        "secondary_category": "",
+        "model_type": "bs_roformer",
+        "stems": ["Vocals", "Instrumental"],
+    }
+
+    def test_model_category_extraction_and_fallbacks(self):
+        import views.comfy_mss.view as vw
+        assert vw._model_category(self.M_VOC) == "vocal"
+        assert vw._model_category(self.M_KAR) == "karaoke"
+        assert vw._model_category(self.M_CUST) == "custom"
+        # 未帶 primary_category 時，能從 [分類/子分類] 顯示名與 kind 推斷
+        assert vw._model_category(M1_DISP) == "vocal"
+        assert vw._model_category(M2) == "custom"
+        assert vw._model_category(M1) == "other"
+
+    def test_category_choices_order_counts_and_unknown_category(self):
+        import views.comfy_mss.view as vw
+        m_unknown = {"name": "[guitar] g1.ckpt", "kind": "catalog", "primary_category": "guitar", "stems": ["guitar"]}
+        choices = vw._category_choices([self.M_CUST, self.M_KAR, self.M_VOC, m_unknown])
+        keys = [c[1] for c in choices]
+        labels = [c[0] for c in choices]
+        assert keys == [vw.CATEGORY_ALL, "vocal", "karaoke", "custom", "guitar"]
+        assert labels[0].endswith("(4)")
+        assert "vocal" in labels[1] and labels[1].endswith("(1)")
+        assert "karaoke" in labels[2] and labels[2].endswith("(1)")
+        assert "custom" in labels[3] and labels[3].endswith("(1)")
+        assert "guitar" in labels[4] and labels[4].endswith("(1)")
+
+    def test_cross_category_selection_persists_and_triggers_ensemble(self, monkeypatch):
+        vw = _wire(monkeypatch, scan=_models(self.M_CUST, self.M_KAR, self.M_VOC))
+        from core.session_context import SessionContext
+        with gr.Blocks():
+            ctx = SessionContext().render()
+            view = vw.MssSeparationView()
+            view.render(ctx)
+            view.register_events(ctx)
+
+        # 初始 render：有 3 個分類 → 顯示分類篩選，且「全部」下依分類排序
+        assert view.model_category is not None and view.model_category.visible is True
+        assert [c[1] for c in view.model_group.choices] == [
+            self.M_VOC["name"],
+            self.M_KAR["name"],
+            self.M_CUST["name"],
+        ]
+        assert view.selected_models_state.value == [self.M_VOC["name"]]
+
+        # 切換到 karaoke 分類：僅顯示 karaoke 模型，隱藏的 vocal 勾選透過摘要提示
+        grp_upd, sum_upd = view._on_category_change("karaoke", [self.M_VOC["name"]])
+        assert [c[1] for c in grp_upd["choices"]] == [self.M_KAR["name"]]
+        assert grp_upd["value"] == []
+        assert sum_upd["visible"] is True
+        assert "`becruily_deux.ckpt`" in sum_upd["value"]
+
+        # 在 karaoke 分類下勾選 karaoke 模型 → 與隱藏的 vocal 合併成 2 模型集成模式
+        res = view._on_model_group_change([self.M_KAR["name"]], "karaoke", [self.M_VOC["name"]])
+        merged, sum_upd2, stem_upd, ens_upd, row_upd = res[:5]
+        assert merged == [self.M_VOC["name"], self.M_KAR["name"]]
+        assert sum_upd2["visible"] is True
+        assert stem_upd["visible"] is False
+        assert ens_upd["visible"] is True and row_upd["visible"] is True
+
+        # 取消勾選 karaoke 模型 → 回到單一 vocal 模型
+        res2 = view._on_model_group_change([], "karaoke", merged)
+        merged2, _sum3, stem_upd2, ens_upd2, row_upd2 = res2[:5]
+        assert merged2 == [self.M_VOC["name"]]
+        assert stem_upd2["visible"] is True and stem_upd2["value"] == "Instrumental"
+        assert ens_upd2["visible"] is False and row_upd2["visible"] is False
+
+    def test_refresh_prunes_vanished_category_and_hides_single_category_filter(self, monkeypatch):
+        current_models = [dict(self.M_VOC), dict(self.M_KAR)]
+        vw = _wire(monkeypatch, scan=lambda: [dict(m) for m in current_models])
+        from core.session_context import SessionContext
+        with gr.Blocks():
+            ctx = SessionContext().render()
+            view = vw.MssSeparationView()
+            view.render(ctx)
+
+        assert view.model_category.visible is True
+
+        # 模擬 karaoke 模型被移除，只剩 vocal 一個分類
+        current_models[:] = [dict(self.M_VOC)]
+        cat_upd, grp_upd, keep_all, sum_upd, stem_upd = view._on_refresh_models(
+            "karaoke", [self.M_VOC["name"], self.M_KAR["name"]]
+        )[:5]
+        assert cat_upd["value"] == vw.CATEGORY_ALL
+        assert cat_upd["visible"] is False
+        assert keep_all == [self.M_VOC["name"]]
+        assert grp_upd["value"] == [self.M_VOC["name"]]
+        assert sum_upd["visible"] is False
+        assert stem_upd["visible"] is True
+
+    def test_generate_api_signature_preserves_selected_models_param(self, monkeypatch):
+        """確認 /handle_mss_generate 維持 20 參數簽章且索引 1 為 selected_models（E2E 相容）。"""
+        vw = _wire(monkeypatch, scan=_models(self.M_VOC, self.M_KAR))
+        from core.session_context import SessionContext
+        with gr.Blocks() as demo:
+            ctx = SessionContext().render()
+            view = vw.MssSeparationView()
+            view.render(ctx)
+            view.register_events(ctx)
+
+        params = demo.get_api_info()["named_endpoints"]["/handle_mss_generate"]["parameters"]
+        assert len(params) == 20
+        assert params[0]["parameter_name"] == "audio_file"
+        assert params[1]["parameter_name"] == "selected_models"
+        assert params[2]["parameter_name"] == "inst_choice"
+
+    def test_category_and_group_bind_input_not_change_and_scan_once(self, monkeypatch):
+        """確認分類與勾選改綁 .input 避免連鎖觸發，且單次異動只掃描一次磁碟。"""
+        scan_calls = []
+
+        def counting_scan():
+            scan_calls.append(1)
+            return [dict(self.M_VOC), dict(self.M_KAR)]
+
+        vw = _wire(monkeypatch, scan=counting_scan)
+        from core.session_context import SessionContext
+        with gr.Blocks() as demo:
+            ctx = SessionContext().render()
+            view = vw.MssSeparationView()
+            view.render(ctx)
+            view.register_events(ctx)
+
+        cat_id = view.model_category._id
+        grp_id = view.model_group._id
+        cat_triggers = [t[1] for fn in demo.fns.values() for t in fn.targets if t[0] == cat_id]
+        grp_triggers = [t[1] for fn in demo.fns.values() for t in fn.targets if t[0] == grp_id]
+        assert cat_triggers == ["input"]
+        assert grp_triggers == ["input"]
+
+        scan_calls.clear()
+        view._on_model_group_change([self.M_KAR["name"]], "karaoke", [self.M_VOC["name"]])
+        assert len(scan_calls) == 1
+        scan_calls.clear()
+        view._on_refresh_models("karaoke", [self.M_VOC["name"]])
+        assert len(scan_calls) == 1
+
+
 class TestComfyMssPageUI:
     def test_view_renders_separate_history_admin_widgets(self, monkeypatch):
         vw = _wire(monkeypatch, scan=_models(M1, M2))

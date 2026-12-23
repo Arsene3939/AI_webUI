@@ -849,6 +849,8 @@ def _mss_model_info(ckpt: str, yaml_path: str, display_name: str, kind: str) -> 
     return {
         "name": display_name,
         "kind": kind,               # catalog | custom（comfy-mss 兩種分離節點）
+        "primary_category": "custom" if kind == "custom" else "",
+        "secondary_category": "",
         "stems": stems,
         "model_type": model_type,
         "ckpt_path": ckpt,
@@ -977,6 +979,8 @@ def list_pymss_models(models_dir: Optional[str] = None) -> List[Dict[str, Any]]:
                 entry = _find_pymss_entry(root, ckpt_path)
                 if entry is not None:
                     info["name"] = _mss_entry_display_name(entry)
+                    info["primary_category"] = str(getattr(entry, "primary_category", "") or "").strip().lower()
+                    info["secondary_category"] = str(getattr(entry, "secondary_category", "") or "").strip().lower()
                     entry_stems = _mss_entry_stems(entry)
                     if entry_stems:
                         info["stems"] = entry_stems

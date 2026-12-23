@@ -11,6 +11,22 @@ COMFY_MSS_INTRO = "上傳歌曲音訊，選一個模型提取人聲或伴奏；�
 COMFY_MSS_INPUT_AUDIO_LABEL = "上傳音訊檔案"
 COMFY_MSS_MODELS_LABEL = "分離模型（勾 1 個＝單模型分離；勾 2 個以上＝集成模式）"
 COMFY_MSS_MODELS_INFO = "清單只顯示已下載好的模型；缺模型時把檔案放進 pymss 模型資料夾後按「重新掃描模型」"
+COMFY_MSS_CATEGORY_LABEL = "模型分類"
+COMFY_MSS_CATEGORY_ALL = "全部"
+COMFY_MSS_CATEGORY_LABELS = {
+    "vocal": "🎤 人聲 (vocal)",
+    "karaoke": "🎙️ 主唱/合聲 (karaoke)",
+    "instrumental": "🎹 伴奏 (instrumental)",
+    "multi_stem": "🎛️ 多軌分離 (multi_stem)",
+    "drum": "🥁 鼓組 (drum)",
+    "drums": "🥁 鼓組 (drums)",
+    "restoration": "✨ 修復/去噪 (restoration)",
+    "dereverb": "✨ 去殘響 (dereverb)",
+    "denoise": "✨ 去噪 (denoise)",
+    "other": "📦 其他 (other)",
+    "custom": "🧩 自訂 (custom)",
+}
+COMFY_MSS_SELECTED_SUMMARY_TEMPLATE = "已跨分類勾選 {} 個模型：{}"
 COMFY_MSS_REFRESH_MODELS_BTN = "🔄 重新掃描模型"
 COMFY_MSS_STEM_LABEL = "伴奏軌（人聲軌固定輸出）"
 COMFY_MSS_STEM_INFO = "人聲與伴奏兩軌都會輸出；這裡只挑「伴奏」那一軌要哪條（部分模型沒有伴奏軌，會自動跳過）"
